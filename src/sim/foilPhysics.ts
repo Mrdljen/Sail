@@ -287,8 +287,9 @@ export interface FoilForceOutput {
 }
 
 /**
- * Evaluates a single deployed sail as an independent bythelee Foil in vessel coordinates
+ * Evaluates a single deployed sail as an independent bythelee Foil in 3D-heeled vessel coordinates
  * (+x_v = aft, +y_v = starboard) and rotates its resolved 2D force vector back to vessel axes.
+ * Lateral free-stream wind projects by cos(heelRad) per rigid-body frame rotation (FoilInstance.js).
  */
 function evalSailInVesselFrame(
   area: number,
@@ -297,6 +298,7 @@ function evalSailInVesselFrame(
   qInfVesselX: number,
   qInfVesselY: number,
   chordAngleDeg: number,
+  heelRad = 0,
   wearMod?: { clMult?: number; extraCd?: number },
 ): {
   aoaDeg: number;
@@ -313,10 +315,11 @@ function evalSailInVesselFrame(
   const bRad = degToRad(chordAngleDeg);
   const cosB = Math.cos(bRad);
   const sinB = Math.sin(bRad);
+  const qyEff = qInfVesselY * Math.max(0.25, Math.cos(heelRad));
 
   // Rotate free-stream wind vector into sail-chord local frame (-bRad)
-  const qxL = qInfVesselX * cosB + qInfVesselY * sinB;
-  const qyL = -qInfVesselX * sinB + qInfVesselY * cosB;
+  const qxL = qInfVesselX * cosB + qyEff * sinB;
+  const qyL = -qInfVesselX * sinB + qyEff * cosB;
 
   const res = byTheLeeCalcLocalForce(area, aspectRatio, chordLengthM, qxL, qyL, wearMod);
 
@@ -338,7 +341,7 @@ function evalSailInVesselFrame(
 /**
  * Evaluates full aerodynamic foil forces (independent Main + Jib + optional Cutter Staysail foils),
  * tiller maneuver state machine (SAILING / TACKING / IN_IRONS / GYBING / CRASH_GYBE / by-the-lee),
- * and hydrodynamic resistance coefficients for 4-DOF rigid-body integration.
+ * and coupled Delft/ITTC-57 hydrodynamic resistance & GZ righting-moment equilibrium (unclamped).
  */
 export function solveFoilAndManeuver(
   state: SimulationState,
@@ -434,67 +437,95 @@ export function solveFoilAndManeuver(
   };
 
   const mainArea = cfg.sailAreaM2 * reefGeom.mainAreaFrac;
-  const jibArea = state.jibDeployed ? cfg.jibAreaM2 * reefGeom.jibAreaFrac : 0;
-  const staysailArea =
+  const rawJibArea = state.jibDeployed ? cfg.jibAreaM2 * reefGeom.jibAreaFrac : 0;
+  const rawStaysailArea =
     spec.hasStaysail && state.staysailDeployed
       ? (cfg.staysailAreaM2 ?? 0) * reefGeom.staysailAreaFrac
       : 0;
+  const bothForesails = rawJibArea > 0 && rawStaysailArea > 0;
+  const jibArea = rawJibArea;
+  const staysailArea = bothForesails
+    ? rawStaysailArea * SAIL_TUNING.cutterDualForesailEfficiency
+    : rawStaysailArea;
 
-  // Evaluate each deployed sail as its own independent bythelee Foil & sum vectors
-  const mainRes = evalSailInVesselFrame(
-    mainArea,
-    MAIN_ASPECT_RATIO,
-    cfg.boatLengthM * SAIL_TUNING.main.chordLengthFrac,
-    qInfVesselX,
-    qInfVesselY,
-    boomAngleDeg,
-    sailWearMod,
-  );
-  const jibRes = evalSailInVesselFrame(
-    jibArea,
-    SAIL_TUNING.jib.aspectRatio,
-    cfg.boatLengthM * SAIL_TUNING.jib.chordLengthFrac,
-    qInfVesselX,
-    qInfVesselY,
-    jibAngleDeg,
-    sailWearMod,
-  );
-  const staysailRes = evalSailInVesselFrame(
-    staysailArea,
-    SAIL_TUNING.staysail.aspectRatio,
-    cfg.boatLengthM * SAIL_TUNING.staysail.chordLengthFrac,
-    qInfVesselX,
-    qInfVesselY,
-    staysailAngleDeg,
-    sailWearMod,
-  );
-
-  let fDriveN = mainRes.fDriveN + jibRes.fDriveN + staysailRes.fDriveN;
-  const fLatSignedN = mainRes.fLatSignedN + jibRes.fLatSignedN + staysailRes.fLatSignedN;
-  const fLatMagN = Math.abs(fLatSignedN);
-  const sailLiftN = mainRes.liftMagN + jibRes.liftMagN + staysailRes.liftMagN;
-  const sailDragN = mainRes.totalDragN + jibRes.totalDragN + staysailRes.totalDragN;
-
-  const qAir = 0.5 * AIR_RHO * awsMs * awsMs;
-  if (absAwa < effectiveNoGo && profile.inIronsGhostDrive) {
-    fDriveN = Math.max(fDriveN, qAir * mainArea * SAIL_TUNING.arcadeInIronsDriveCoeff);
-  } else if (profile.inIronsGhostDrive) {
-    fDriveN = Math.max(fDriveN, qAir * mainArea * SAIL_TUNING.arcadeMinForwardCoeff);
-  }
-
-  // Per-sail Center-of-Effort heeling moment sum directly from boat reef-point geometry
   const mainCeM = reefGeom.mainCeHeightM;
   const jibCeM = reefGeom.jibCeHeightM;
   const staysailCeM = reefGeom.staysailCeHeightM;
+  const qAir = 0.5 * AIR_RHO * awsMs * awsMs;
 
-  const totalLatArmNm =
-    -mainRes.fLatSignedN * mainCeM -
-    jibRes.fLatSignedN * jibCeM -
-    staysailRes.fLatSignedN * staysailCeM;
-  const ceHeightArmM =
-    fLatMagN > 1 ? Math.abs(totalLatArmNm) / fLatMagN : mainCeM;
+  const evalAllSailsAtHeel = (phiDeg: number) => {
+    const phiRad = degToRad(phiDeg);
+    const mainRes = evalSailInVesselFrame(
+      mainArea,
+      MAIN_ASPECT_RATIO,
+      cfg.boatLengthM * SAIL_TUNING.main.chordLengthFrac,
+      qInfVesselX,
+      qInfVesselY,
+      boomAngleDeg,
+      phiRad,
+      sailWearMod,
+    );
+    const jibRes = evalSailInVesselFrame(
+      jibArea,
+      SAIL_TUNING.jib.aspectRatio,
+      cfg.boatLengthM * SAIL_TUNING.jib.chordLengthFrac,
+      qInfVesselX,
+      qInfVesselY,
+      jibAngleDeg,
+      phiRad,
+      sailWearMod,
+    );
+    const staysailRes = evalSailInVesselFrame(
+      staysailArea,
+      SAIL_TUNING.staysail.aspectRatio,
+      cfg.boatLengthM * SAIL_TUNING.staysail.chordLengthFrac,
+      qInfVesselX,
+      qInfVesselY,
+      staysailAngleDeg,
+      phiRad,
+      sailWearMod,
+    );
 
-  // Delft residuary + ITTC-57 hydrodynamic hull resistance equilibrium (with hullF wear multiplier)
+    let drive = mainRes.fDriveN + jibRes.fDriveN + staysailRes.fDriveN;
+    const latSigned = mainRes.fLatSignedN + jibRes.fLatSignedN + staysailRes.fLatSignedN;
+    const latMag = Math.abs(latSigned);
+    const lift = mainRes.liftMagN + jibRes.liftMagN + staysailRes.liftMagN;
+    const drag = mainRes.totalDragN + jibRes.totalDragN + staysailRes.totalDragN;
+
+    if (absAwa < effectiveNoGo && profile.inIronsGhostDrive) {
+      drive = Math.max(drive, qAir * mainArea * SAIL_TUNING.arcadeInIronsDriveCoeff);
+    } else if (profile.inIronsGhostDrive) {
+      drive = Math.max(drive, qAir * mainArea * SAIL_TUNING.arcadeMinForwardCoeff);
+    }
+
+    const totalLatArmNm =
+      -mainRes.fLatSignedN * mainCeM -
+      jibRes.fLatSignedN * jibCeM -
+      staysailRes.fLatSignedN * staysailCeM;
+
+    return {
+      mainRes,
+      drive,
+      latSigned,
+      latMag,
+      lift,
+      drag,
+      totalLatArmNm,
+      heelingNm: totalLatArmNm * HYDRO_TUNING.heelingMomentArmScale,
+    };
+  };
+
+  // Instantaneous aerodynamic forces at current dynamic hull heel angle
+  const liveEval = evalAllSailsAtHeel(state.heelDeg ?? 0);
+  const fDriveN = liveEval.drive;
+  const fLatSignedN = liveEval.latSigned;
+  const fLatMagN = liveEval.latMag;
+  const sailLiftN = liveEval.lift;
+  const sailDragN = liveEval.drag;
+  const ceHeightArmM = fLatMagN > 1 ? Math.abs(liveEval.totalLatArmNm) / fLatMagN : mainCeM;
+  const heelingTorqueNm = liveEval.heelingNm;
+
+  // Delft residuary + ITTC-57 hydrodynamic hull resistance (with hullF wear multiplier)
   const hullFouling = wearFactors.hullDragMult;
   const lengthScale = cfg.boatLengthM / Math.max(1, spec.defaultCfg.boatLengthM);
   const wettedScale = cfg.wingSurDragM2 / Math.max(0.2, spec.defaultCfg.wingSurDragM2);
@@ -518,64 +549,6 @@ export function solveFoilAndManeuver(
     profile.waveSlamAndSurf,
   );
 
-  // Solve steady-state equilibrium speed where Delft + ITTC-57 hull drag balances positiveDrive
-  const positiveDrive = Math.max(0, fDriveN + waveSurfPushN - waveSlamDragN);
-  const maxEquilibriumMs = hullSpeedMs * HYDRO_TUNING.maxTargetHullSpeedMult;
-  let targetSpeedMs = 0;
-  if (positiveDrive > 0.5) {
-    let lo = 0;
-    let hi = maxEquilibriumMs;
-    const estHeelDeg = Math.abs(state.heelDeg ?? 0);
-    for (let iter = 0; iter < 16; iter++) {
-      const mid = 0.5 * (lo + hi);
-      const res = evaluateHullResistance(
-        state.boatId,
-        spec.delftHull,
-        mid,
-        estHeelDeg,
-        spec.keelType,
-        lengthScale,
-        wettedScale,
-        hullFouling,
-        false,
-      );
-      if (res.totalDragN < positiveDrive) lo = mid;
-      else hi = mid;
-    }
-    targetSpeedMs = 0.5 * (lo + hi);
-  }
-  const diagRes = evaluateHullResistance(
-    state.boatId,
-    spec.delftHull,
-    Math.max(0.5, Math.abs(state.surgeVelMs ?? targetSpeedMs)),
-    Math.abs(state.heelDeg ?? 0),
-    spec.keelType,
-    lengthScale,
-    wettedScale,
-    hullFouling,
-    false,
-  );
-  const diagSpeed = Math.max(0.5, Math.abs(state.surgeVelMs ?? targetSpeedMs));
-  const dragAreaCoeff = diagRes.totalDragN / (diagSpeed * diagSpeed);
-  const rawTargetKts = clamp(
-    targetSpeedMs * MS_TO_KTS,
-    0,
-    spec.hullSpeedKts * HYDRO_TUNING.maxTargetHullSpeedMult,
-  );
-
-  // Keel Hydrodynamic Lateral Resistance -> Steady-state leeway estimate
-  const effWaterSpeedMs = Math.max(1.2, Math.max(targetSpeedMs, Math.abs(state.surgeVelMs ?? 0)));
-  const qWater = 0.5 * WATER_RHO * effWaterSpeedMs * effWaterSpeedMs;
-  const leewayRad = clamp(
-    fLatMagN / Math.max(80, qWater * cfg.keelAreaM2 * HYDRO_TUNING.keelLiftSlope),
-    0,
-    degToRad(HYDRO_TUNING.leewayMaxDeg),
-  );
-  const leewayDeg =
-    absAwa < HYDRO_TUNING.leewayCutoffAwaDeg && Math.max(rawTargetKts, speedKts) > 0.25
-      ? -windSide * (leewayRad * RAD_TO_DEG) * profile.leewayScale
-      : 0;
-
   const stabilityScale = cfg.stabilityBody / Math.max(0.1, spec.defaultCfg.stabilityBody);
   const rightingTorqueMaxNm = computeGzRightingMomentNm(
     cfg.massKg,
@@ -583,34 +556,92 @@ export function solveFoilAndManeuver(
     spec.gzCurve,
     stabilityScale,
   );
-  const heelingTorqueNm = totalLatArmNm * HYDRO_TUNING.heelingMomentArmScale;
 
-  // Solve steady-state heel angle where GZ righting moment balances cos(phi)^exp aerodynamic heeling moment
-  let loDeg = 0;
-  let hiDeg = spec.gzCurve.maxGzAngleDeg;
-  const absHeelTorqueNm = Math.abs(heelingTorqueNm);
-  if (absHeelTorqueNm > 1) {
-    for (let iter = 0; iter < 16; iter++) {
+  // Coupled steady-state equilibrium solve: monotonic bisection on (RM(phi) - HM_rig(phi) = 0) with zero oscillation
+  let eqHeelDeg = 0;
+  let eqHeelSign = Math.sign(heelingTorqueNm || apparentWindAngleDeg || 1);
+  let eqEval = liveEval;
+  if (Math.abs(liveEval.heelingNm) > 1 || (Math.abs(apparentWindAngleDeg) > 5 && awsMs > 0.5)) {
+    const zeroEval = (state.heelDeg ?? 0) === 0 ? liveEval : evalAllSailsAtHeel(0);
+    eqHeelSign = Math.sign(zeroEval.heelingNm || apparentWindAngleDeg || 1);
+    const maxAngle = spec.gzCurve.maxGzAngleDeg;
+    let loDeg = 0;
+    let hiDeg = maxAngle;
+    for (let iter = 0; iter < 18; iter++) {
       const midDeg = 0.5 * (loDeg + hiDeg);
+      const midEval = evalAllSailsAtHeel(eqHeelSign * midDeg);
       const rm = computeGzRightingMomentNm(cfg.massKg, midDeg, spec.gzCurve, stabilityScale);
-      const effHm = absHeelTorqueNm * Math.pow(Math.max(0.25, Math.cos(degToRad(midDeg))), HYDRO_TUNING.heelAerodynamicCosExp);
+      const cosFactor =
+        HYDRO_TUNING.heelAerodynamicCosExp > 0
+          ? Math.pow(Math.max(0.25, Math.cos(degToRad(midDeg))), HYDRO_TUNING.heelAerodynamicCosExp)
+          : 1;
+      const effHm = Math.abs(midEval.heelingNm) * cosFactor;
       if (rm < effHm) loDeg = midDeg;
       else hiDeg = midDeg;
     }
+    eqHeelDeg = 0.5 * (loDeg + hiDeg);
   }
-  const rawHeelDeg = absHeelTorqueNm <= 1 ? 0 : 0.5 * (loDeg + hiDeg);
-  const targetHeelDeg =
-    Math.sign(heelingTorqueNm || apparentWindAngleDeg || 1) *
-    clamp(rawHeelDeg, 0, profile.forgivingHeelCapDeg);
 
-  const isOverpowered = Math.abs(targetHeelDeg) > spec.maxSafeHeelDeg;
-  const overpowerDrag = isOverpowered
-    ? clamp(
-        1 - (Math.abs(targetHeelDeg) - spec.maxSafeHeelDeg) * HYDRO_TUNING.overpowerDragSlope,
-        HYDRO_TUNING.overpowerDragMin,
-        1.0,
-      )
+  const targetHeelDeg = eqHeelSign * clamp(eqHeelDeg, 0, profile.forgivingHeelCapDeg);
+  eqEval = evalAllSailsAtHeel(targetHeelDeg);
+  const absEqHeel = Math.abs(targetHeelDeg);
+  const isOverpowered = absEqHeel > spec.maxSafeHeelDeg;
+  const eqOverpowerHullMult = isOverpowered
+    ? 1 + (absEqHeel - spec.maxSafeHeelDeg) * HYDRO_TUNING.overpowerHullDragCoeff
     : 1.0;
+
+  // Unclamped speed bisection against Delft + ITTC-57 + heeled wave & overpower drag (search up to 25 m/s)
+  const positiveDrive = Math.max(0, eqEval.drive + waveSurfPushN - waveSlamDragN);
+  let targetSpeedMs = 0;
+  if (positiveDrive > 0.5) {
+    let lo = 0;
+    let hi = 25.0;
+    for (let iter = 0; iter < 20; iter++) {
+      const mid = 0.5 * (lo + hi);
+      const res = evaluateHullResistance(
+        state.boatId,
+        spec.delftHull,
+        mid,
+        absEqHeel,
+        spec.keelType,
+        lengthScale,
+        wettedScale,
+        hullFouling,
+        false,
+      );
+      if (res.totalDragN * eqOverpowerHullMult < positiveDrive) lo = mid;
+      else hi = mid;
+    }
+    targetSpeedMs = 0.5 * (lo + hi);
+  }
+
+  const diagSpeed = Math.max(0.5, Math.abs(state.surgeVelMs ?? targetSpeedMs));
+  const diagRes = evaluateHullResistance(
+    state.boatId,
+    spec.delftHull,
+    diagSpeed,
+    Math.abs(state.heelDeg ?? 0),
+    spec.keelType,
+    lengthScale,
+    wettedScale,
+    hullFouling,
+    false,
+  );
+  const dragAreaCoeff = diagRes.totalDragN / (diagSpeed * diagSpeed);
+  const rawTargetKts = Math.max(0, targetSpeedMs * MS_TO_KTS);
+
+  // Keel Hydrodynamic Lateral Resistance -> Steady-state leeway estimate
+  const effWaterSpeedMs = Math.max(1.2, Math.max(targetSpeedMs, Math.abs(state.surgeVelMs ?? 0)));
+  const qWater = 0.5 * WATER_RHO * effWaterSpeedMs * effWaterSpeedMs;
+  const leewayRad = clamp(
+    eqEval.latMag / Math.max(80, qWater * cfg.keelAreaM2 * HYDRO_TUNING.keelLiftSlope),
+    0,
+    degToRad(HYDRO_TUNING.leewayMaxDeg),
+  );
+  const leewayDeg =
+    absAwa < HYDRO_TUNING.leewayCutoffAwaDeg && Math.max(rawTargetKts, speedKts) > 0.25
+      ? -windSide * (leewayRad * RAD_TO_DEG) * profile.leewayScale
+      : 0;
 
   // tiller luffing formula combined with head-to-wind deadband (sim.ts:L480-483)
   const luffVal =
@@ -638,7 +669,7 @@ export function solveFoilAndManeuver(
     dragAreaCoeff,
     waveSlamDragN,
     waveSurfPushN,
-    targetSpeedKts: rawTargetKts * overpowerDrag,
+    targetSpeedKts: rawTargetKts,
     targetHeelDeg,
     leewayDeg,
     sailEfficiency,
@@ -649,7 +680,7 @@ export function solveFoilAndManeuver(
     boomSide,
     boomAngleDeg,
     maneuverState,
-    angleOfAttackDeg: Math.abs(mainRes.aoaDeg),
+    angleOfAttackDeg: Math.abs(liveEval.mainRes.aoaDeg),
     sailLiftN,
     sailDragN,
     accidentalGybeSlam,

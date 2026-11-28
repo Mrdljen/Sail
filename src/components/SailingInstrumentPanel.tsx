@@ -1,10 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
+import { ChevronDown, ChevronUp, Gauge } from 'lucide-react';
 import type { AutopilotMode } from '../types/sailing';
-import type { MarineInstrumentData } from '../sim/instrumentData';
+import { formatRelativeWindAngle, type MarineInstrumentData } from '../sim/instrumentData';
 
 interface SailingInstrumentPanelProps {
   data: MarineInstrumentData;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   onSteerStep: (degrees: number) => void;
   onSetMainsheet: (percent: number) => void;
   onSetJibsheet: (percent: number) => void;
@@ -122,94 +125,162 @@ function drawCanvas(
   ctx.fillText(data.sailing.instrumentsPowered ? '12V  ONLINE' : 'INSTRUMENTS OFF', WIDTH - 22, 30);
   ctx.textAlign = 'left';
 
-  // Apparent / true wind steering rose
+  // Boat-forward-facing Wind Steering Rose (BOW UP at 0 deg)
   drawCard(ctx, 14, 44, 283, 214);
   const wx = 155;
-  const wy = 151;
-  const wr = 83;
+  const wy = 144;
+  const wr = 82;
   drawInstrumentFace(ctx, wx, wy, wr);
   ctx.save();
   ctx.translate(wx, wy);
+
+  // Port (Red, left half) & Starboard (Green, right half) relative wind rings
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(239, 68, 68, 0.78)';
+  ctx.beginPath();
+  ctx.arc(0, 0, wr - 4, Math.PI * 0.5, Math.PI * 1.5);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(34, 197, 94, 0.78)';
+  ctx.beginPath();
+  ctx.arc(0, 0, wr - 4, -Math.PI * 0.5, Math.PI * 0.5);
+  ctx.stroke();
+
+  // No-Go cone centered on BOW (0 deg at top)
+  const noGoRad = (data.sailing.noGoAngleDeg * Math.PI) / 180;
   ctx.fillStyle = 'rgba(248, 113, 113, 0.24)';
   ctx.beginPath();
   ctx.moveTo(0, 0);
-  ctx.arc(0, 0, wr - 7, -Math.PI / 2 - (data.sailing.noGoAngleDeg * Math.PI) / 180,
-    -Math.PI / 2 + (data.sailing.noGoAngleDeg * Math.PI) / 180);
+  ctx.arc(0, 0, wr - 8, -Math.PI / 2 - noGoRad, -Math.PI / 2 + noGoRad);
   ctx.closePath();
   ctx.fill();
 
-  for (let deg = 0; deg < 360; deg += 15) {
-    const major = deg % 45 === 0;
-    const [outerX, outerY] = polar((deg * Math.PI) / 180, wr - 5);
-    const [innerX, innerY] = polar((deg * Math.PI) / 180, wr - (major ? 17 : 11));
-    ctx.strokeStyle = major ? '#d6e0e6' : '#748b99';
-    ctx.lineWidth = major ? 2 : 1;
-    ctx.beginPath();
-    ctx.moveTo(innerX, innerY);
-    ctx.lineTo(outerX, outerY);
-    ctx.stroke();
+  // Symmetric 0..180 deg Port/Starboard ticks
+  for (let rel = 0; rel <= 180; rel += 15) {
+    for (const sign of rel === 0 || rel === 180 ? [1] : [-1, 1]) {
+      const deg = sign * rel;
+      const major = rel % 30 === 0;
+      const [outerX, outerY] = polar((deg * Math.PI) / 180, wr - 7);
+      const [innerX, innerY] = polar((deg * Math.PI) / 180, wr - (major ? 16 : 11));
+      ctx.strokeStyle = rel === 0 ? '#f8fafc' : major ? '#d6e0e6' : '#748b99';
+      ctx.lineWidth = rel === 0 ? 2.4 : major ? 1.8 : 1;
+      ctx.beginPath();
+      ctx.moveTo(innerX, innerY);
+      ctx.lineTo(outerX, outerY);
+      ctx.stroke();
+      if (rel > 0 && rel < 180 && rel % 60 === 0) {
+        const [lx, ly] = polar((deg * Math.PI) / 180, wr - 24);
+        ctx.fillStyle = sign < 0 ? '#fca5a5' : '#86efac';
+        ctx.font = '600 9px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(rel), lx, ly);
+      }
+    }
   }
 
-  ctx.fillStyle = '#f3eee3';
-  ctx.font = '600 12px system-ui, sans-serif';
+  // Upwind close-hauled target markers referenced from BOW (0 deg ± targetUpwindAngle)
+  const targetUpwindRad = (values.targetUpwindAngle * Math.PI) / 180;
+  ctx.fillStyle = '#a78bfa';
+  for (const sign of [-1, 1]) {
+    const [targetX, targetY] = polar(sign * targetUpwindRad, wr - 11);
+    ctx.beginPath();
+    ctx.arc(targetX, targetY, 3.6, 0, TAU);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 10px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('BOW', 0, -48);
-  ctx.fillStyle = '#8da4b4';
-  ctx.font = '10px ui-monospace, monospace';
-  ctx.fillText('NO-GO', 0, -29);
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BOW 0°', 0, -wr + 20);
+  ctx.fillStyle = '#fca5a5';
+  ctx.fillText('P', -wr + 16, 0);
+  ctx.fillStyle = '#86efac';
+  ctx.fillText('S', wr - 16, 0);
 
   const apparentRad = (values.apparentAngle * Math.PI) / 180;
   const trueRad = (values.trueAngle * Math.PI) / 180;
-  const [ax, ay] = polar(apparentRad, wr - 27);
+
+  // True Wind ("T") dashed Cyan ray & outer T badge
+  const [tx, ty] = polar(trueRad, wr - 19);
+  const [tBadgeX, tBadgeY] = polar(trueRad, wr - 15);
+  ctx.strokeStyle = '#38bdf8';
+  ctx.setLineDash([4, 3]);
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(tx, ty);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#0c1f30';
+  ctx.beginPath();
+  ctx.arc(tBadgeX, tBadgeY, 7.5, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 9px ui-monospace, monospace';
+  ctx.fillText('T', tBadgeX, tBadgeY + 0.5);
+
+  // Apparent Wind ("A") solid Amber pointer & outer A badge
+  const [ax, ay] = polar(apparentRad, wr - 18);
+  const [aBadgeX, aBadgeY] = polar(apparentRad, wr - 15);
   ctx.strokeStyle = '#fbbf24';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 3.2;
   ctx.beginPath();
   ctx.moveTo(0, 0);
   ctx.lineTo(ax, ay);
   ctx.stroke();
   ctx.fillStyle = '#fbbf24';
   ctx.beginPath();
-  ctx.arc(ax, ay, 5, 0, TAU);
+  ctx.arc(aBadgeX, aBadgeY, 8.2, 0, TAU);
   ctx.fill();
-  const [tx, ty] = polar(trueRad, wr - 39);
-  ctx.strokeStyle = '#45d4c0';
-  ctx.setLineDash([4, 3]);
-  ctx.lineWidth = 2;
+  ctx.fillStyle = '#07131d';
+  ctx.font = 'bold 10px ui-monospace, monospace';
+  ctx.fillText('A', aBadgeX, aBadgeY + 0.5);
+
+  // Unmistakable top-down Sailboat Hull Silhouette (Bow UP at 0 deg) + live boom trim
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.94)';
   ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(tx, ty);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  const targetPort = polar(trueRad - (data.sailing.targetUpwindAngleDeg * Math.PI) / 180, wr - 13);
-  const targetStarboard = polar(trueRad + (data.sailing.targetUpwindAngleDeg * Math.PI) / 180, wr - 13);
-  ctx.fillStyle = '#a78bfa';
-  for (const [targetX, targetY] of [targetPort, targetStarboard]) {
-    ctx.beginPath();
-    ctx.arc(targetX, targetY, 3.2, 0, TAU);
-    ctx.fill();
-  }
-  ctx.fillStyle = '#f1f5f9';
-  ctx.beginPath();
-  ctx.moveTo(0, -11);
-  ctx.lineTo(-7, 8);
-  ctx.lineTo(0, 4);
-  ctx.lineTo(7, 8);
+  ctx.moveTo(0, -24);
+  ctx.quadraticCurveTo(11, -5, 8, 19);
+  ctx.lineTo(-8, 19);
+  ctx.quadraticCurveTo(-11, -5, 0, -24);
   ctx.closePath();
   ctx.fill();
+  ctx.fillStyle = '#0f2538';
+  ctx.beginPath();
+  ctx.roundRect(-4.5, 2, 9, 13, 2);
+  ctx.fill();
+  ctx.fillStyle = '#fbbf24';
+  ctx.beginPath();
+  ctx.arc(0, -4, 2.4, 0, TAU);
+  ctx.fill();
+  const boomRad =
+    Math.PI + (data.sailing.boomSide || 1) * (0.14 + (data.sailing.mainsheetPct / 100) * 1.15);
+  const [bx, by] = polar(boomRad, 21);
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(0, -4);
+  ctx.lineTo(bx, -4 + by);
+  ctx.stroke();
   ctx.restore();
 
+  ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
   ctx.fillStyle = '#fbbf24';
   ctx.font = '600 11px ui-monospace, monospace';
-  ctx.fillText(`APP ${Math.round(values.apparentAngle)}°  ${values.apparentWind.toFixed(1)} kt`, 25, 238);
-  ctx.fillStyle = '#45d4c0';
-  ctx.fillText(`TRUE ${Math.round(values.trueAngle)}°  ${values.trueWind.toFixed(1)} kt`, 160, 238);
+  ctx.fillText(`AWA ${formatRelativeWindAngle(values.apparentAngle)} ${values.apparentWind.toFixed(1)}kt`, 22, 238);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText(`TWA ${formatRelativeWindAngle(values.trueAngle)} ${values.trueWind.toFixed(1)}kt`, 159, 238);
   ctx.fillStyle = '#b5c4ce';
   ctx.font = '10px ui-monospace, monospace';
-  ctx.fillText(`NO-GO ±${Math.round(data.sailing.noGoAngleDeg)}°   UPWIND TARGET ±${Math.round(values.targetUpwindAngle)}°`, 25, 253);
+  ctx.fillText(`BOW UP 0° · NO-GO ±${Math.round(data.sailing.noGoAngleDeg)}° · TGT ±${Math.round(values.targetUpwindAngle)}°`, 22, 253);
   ctx.textAlign = 'left';
 
-  // Compass card, rotating beneath a fixed lubber line
+  // Compass card, rotating beneath a fixed lubber line (bow-up boat icon at center)
   drawCard(ctx, 307, 44, 176, 214);
   const cx = 395;
   const cy = 133;
@@ -246,6 +317,15 @@ function drawCanvas(
   ctx.closePath();
   ctx.fill();
   ctx.restore();
+  // Fixed bow-up vessel silhouette at compass center
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 13);
+  ctx.quadraticCurveTo(cx + 6, cy - 2, cx + 4.5, cy + 10);
+  ctx.lineTo(cx - 4.5, cy + 10);
+  ctx.quadraticCurveTo(cx - 6, cy - 2, cx, cy - 13);
+  ctx.closePath();
+  ctx.fill();
   ctx.fillStyle = '#f59e0b';
   ctx.beginPath();
   ctx.moveTo(cx, cy - cr - 5);
@@ -418,11 +498,22 @@ function drawCanvas(
 
 export function SailingInstrumentPanel({
   data,
+  collapsed: collapsedProp,
+  onToggleCollapse,
   onSteerStep,
   onSetMainsheet,
   onSetJibsheet,
   onSetAutopilot,
 }: SailingInstrumentPanelProps) {
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = collapsedProp ?? internalCollapsed;
+  const toggleCollapse = () => {
+    if (onToggleCollapse) {
+      onToggleCollapse();
+    } else {
+      setInternalCollapsed((prev) => !prev);
+    }
+  };
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dataRef = useRef(data);
   const displayRef = useRef<DisplayValues>({
@@ -451,6 +542,7 @@ export function SailingInstrumentPanel({
   dataRef.current = data;
 
   useEffect(() => {
+    if (collapsed) return;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
@@ -525,7 +617,7 @@ export function SailingInstrumentPanel({
     };
     frame = requestAnimationFrame(frameDraw);
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [collapsed]);
 
   const adjustSheet = (which: 'main' | 'jib', delta: number) => {
     const value = which === 'main' ? data.sailing.mainsheetPct : data.sailing.jibsheetPct;
@@ -554,17 +646,65 @@ export function SailingInstrumentPanel({
 
   const batteryPct = Math.max(0, Math.min(100, data.electrical.batteries.house.capacity.stateOfCharge.value * 100));
 
+  if (collapsed) {
+    const hdg = String(Math.round(data.sailing.headingDeg) % 360).padStart(3, '0');
+    const stw = data.navigation.speedThroughWater.value.toFixed(1);
+    const depth = data.environment.depth.belowTransducer.value.toFixed(1);
+    const awaLabel = formatRelativeWindAngle(data.sailing.apparentWindAngleDeg);
+    return (
+      <section
+        className="pointer-events-auto w-fit max-w-[390px] rounded-xl border border-slate-600/80 bg-slate-950/92 shadow-2xl"
+        aria-label="Sailing instruments (minimized)"
+      >
+        <button
+          type="button"
+          onClick={toggleCollapse}
+          aria-expanded={false}
+          aria-label="Expand sailing instruments"
+          className="flex min-h-11 w-full items-center justify-between gap-2.5 px-3 py-1.5 text-left text-slate-100 hover:bg-slate-900/70 rounded-xl cursor-pointer transition-colors"
+        >
+          <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide whitespace-nowrap">
+            <Gauge className="h-4 w-4 text-amber-300" aria-hidden="true" />
+            <span>Instruments</span>
+          </span>
+          <span className="font-mono-tabular text-[11px] text-slate-300 whitespace-nowrap">
+            {data.sailing.instrumentsPowered
+              ? `${hdg}° · ${stw}kt · ${depth}m · AWA ${awaLabel}`
+              : 'OFF'}
+          </span>
+          <ChevronDown className="h-4 w-4 text-slate-300 shrink-0" aria-hidden="true" />
+        </button>
+      </section>
+    );
+  }
+
   return (
     <section
-      className="pointer-events-auto w-[min(94vw,420px)] max-h-[calc(100vh-82px)] overflow-y-auto rounded-2xl border border-slate-600/80 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-md"
+      className="pointer-events-auto w-[min(94vw,420px)] max-h-[calc(100vh-210px)] overflow-y-auto rounded-2xl border border-slate-600/80 bg-slate-950/92 p-2 shadow-2xl"
       aria-label="Sailing instruments and tablet helm"
     >
+      <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider uppercase text-slate-300">
+          <Gauge className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+          <span>MFD &amp; Tablet Helm</span>
+        </div>
+        <button
+          type="button"
+          onClick={toggleCollapse}
+          aria-expanded={true}
+          aria-label="Minimize sailing instruments"
+          className="flex min-h-10 items-center gap-1 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white cursor-pointer transition-colors"
+        >
+          <span>Minimize</span>
+          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
       <canvas
         ref={canvasRef}
         width={WIDTH}
         height={HEIGHT}
         className="block w-full rounded-xl"
-        aria-label={`Apparent wind ${Math.round(data.sailing.apparentWindAngleDeg)} degrees, true wind ${Math.round(data.sailing.trueWindSpeedKts)} knots, heading ${Math.round(data.sailing.headingDeg)} degrees, speed ${data.navigation.speedThroughWater.value.toFixed(1)} knots, depth ${data.environment.depth.belowTransducer.value.toFixed(1)} metres.`}
+        aria-label={`Apparent wind ${formatRelativeWindAngle(data.sailing.apparentWindAngleDeg)}, true wind ${Math.round(data.sailing.trueWindSpeedKts)} knots, heading ${Math.round(data.sailing.headingDeg)} degrees, speed ${data.navigation.speedThroughWater.value.toFixed(1)} knots, depth ${data.environment.depth.belowTransducer.value.toFixed(1)} metres.`}
         role="img"
       />
 

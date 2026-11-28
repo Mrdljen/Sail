@@ -152,9 +152,44 @@ test('Croatian ports stay in their regional network for expeditions and coastal 
   assert.equal(contracts[2].toHubId, 'croatia-split');
 
   const seaRouteDepth = computeDepthAtPassage(0.25, 0, 154, 'croatia-zadar', 'croatia-dubrovnik');
-  const onLandDepth = computeDepthAtPassage(1, 0, 154, 'croatia-zadar', 'croatia-dubrovnik');
+  const onLandDepth = computeDepthAtPassage(6.5, 0, 154, 'croatia-zadar', 'croatia-dubrovnik');
   assert.equal(seaRouteDepth, 20);
   assert.equal(onLandDepth, 0);
+
+  // Every directed Croatian passage starts in water and sails forward cleanly without immediate grounding
+  const croatiaHubs = HANDCRAFTED_HUBS.filter((h) => h.routeNetwork === 'croatia-adriatic');
+  for (const from of croatiaHubs) {
+    for (const to of croatiaHubs) {
+      if (from.id === to.id) continue;
+      let s = createInitialSimulationState('elan-19', from, to);
+      assert.equal(s.passage.depthM, 20, `${from.id}->${to.id} spawns in water`);
+      for (let i = 0; i < 60; i++) s = stepSimulation(s, FIXED_PHYSICS_DT);
+      assert.equal(s.passage.groundingCount, 0, `${from.id}->${to.id} sails cleanly off start without grounding`);
+      assert.ok(s.passage.distanceSailedNm > 0, `${from.id}->${to.id} makes headway on launch`);
+    }
+  }
+
+  // Anti-deadlock check: grounding near Croatia shore does not freeze vessel when steered seaward
+  const zadar = croatiaHubs.find((h) => h.id === 'croatia-zadar')!;
+  const split = croatiaHubs.find((h) => h.id === 'croatia-split')!;
+  let grounded = createInitialSimulationState('elan-19', zadar, split);
+  grounded.passage.xNm = 6.1;
+  grounded.passage.zNm = 0;
+  grounded.headingDeg = 120; // drive toward island boundary
+  grounded.surgeVelMs = 2.8;
+  grounded.boatSpeedKts = 5.4;
+  grounded = stepSimulation(grounded, 0.25);
+  assert.ok(grounded.surgeVelMs <= 0.35 + 1e-6, 'Impact damps speed safely without negative/locked glitch');
+
+  // Steer cleanly into open water (reciprocal 300°), trim sails, and confirm vessel regains sailing headway without sticking
+  grounded.headingDeg = 300;
+  grounded.autopilotMode = 'compass';
+  grounded.autopilotTargetDeg = 300;
+  grounded.mainsheetPct = 68;
+  grounded.jibsheetPct = 68;
+  for (let i = 0; i < 60; i++) grounded = stepSimulation(grounded, 0.25);
+  assert.equal(grounded.passage.depthM, 20, 'Vessel remains in navigable water after steering seaward');
+  assert.ok(grounded.boatSpeedKts > 2.0, `Expected vessel to sail off shore cleanly, got ${grounded.boatSpeedKts.toFixed(2)} kt`);
 });
 
 test('Electrical solar charges in daytime and fridge consumes power', () => {
@@ -245,7 +280,7 @@ test('Harbor channel shoaling hazard, boat.cfg wing_sur tuning, and NMEA 0183 ch
 test('generated island soundings stay safe at both landfalls and ground backtracking into shore', () => {
   const departureDepth = computeDepthAtPassage(2.2, 0, 100, 'lanzarote', 'la-gomera');
   const destinationDepth = computeDepthAtPassage(97.8, 0, 100, 'lanzarote', 'la-gomera');
-  const shorelineDepth = computeDepthAtPassage(0.5, 0, 100, 'lanzarote', 'la-gomera');
+  const shorelineDepth = computeDepthAtPassage(0, 0, 100, 'lanzarote', 'la-gomera');
 
   assert.ok(departureDepth > 0 && departureDepth < 40, `Expected shallow water at departure, got ${departureDepth}m`);
   assert.ok(destinationDepth > 0 && destinationDepth < 40, `Expected shallow water at arrival, got ${destinationDepth}m`);
@@ -271,7 +306,7 @@ test('Non-fatal failure recovery resolves dismasting/hull/supply distress cleanl
   assert.ok(recovered.passage.elapsedHours > 0);
 });
 
-test('Headless 100 NM Scripted-Helm Passage completes across Arcade, Cruising, and Full Sim', () => {
+test('[heavy] Headless 100 NM Scripted-Helm Passage completes across Arcade, Cruising, and Full Sim', () => {
   for (const realism of [0.1, 0.55, 0.95]) {
     let state = createInitialSimulationState('contessa-32');
     state.simRealism = realism;
@@ -367,12 +402,15 @@ test('Equipment chaining: low rigging (<35%) accelerates storm fatigue and warm 
   const deltaWorn = wornRig.wear.rigging - afterWorn.wear.rigging;
   assert.ok(deltaWorn > deltaHealthy * 1.25, `Worn rigging should fatigue faster (${deltaWorn} > ${deltaHealthy})`);
 
+  const calmWeather = { ...base.weather, phase: 'trade-winds' as const, trueWindSpeedKts: 14, gustSpeedKts: 15 };
   const coldGalley = {
     ...base,
+    weather: calmWeather,
     electrical: { ...base.electrical, fridgeOn: true, fridgeTempC: 4 },
   };
   const warmGalley = {
     ...base,
+    weather: calmWeather,
     electrical: { ...base.electrical, fridgeOn: false, fridgeTempC: 18 },
   };
   const afterCold = stepSimulation(coldGalley, 0.25);

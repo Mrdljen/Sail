@@ -16,18 +16,19 @@ import {
   type OceanQualityPreference,
 } from '../sim/oceanConfig';
 import { buildSailboatModel, syncBoatVisuals, type BuiltBoat, type InteractiveAction } from './boatBuilder';
-import { createProceduralTextures } from './proceduralTextures';
+import { createProceduralTextures, type ProceduralTextureSet } from './proceduralTextures';
+import { createIalaBuoy, placeCoastalAsset } from './coastalAssets';
 import { isWebGL2UltraWaterSupported, UltraWaterOcean } from './ultraWater';
 import { HANDCRAFTED_HUBS } from '../sim/worldHubs';
 import { archetypeForHub, createIslandGroup, portRegionForHub } from '../world/IslandWorld';
 import { islandApproachOffsetM, PASSAGE_NM_TO_WORLD_M } from '../world/navigationTerrain';
 import { islandRadiusForArchetype } from '../world/generators';
 import {
-  CROATIA_COAST_DATA,
   createCroatiaRouteFrame,
   croatiaPointToScene,
   isCroatiaPassage,
 } from '../world/croatiaCoast.js';
+import { buildCroatiaTerrainData } from '../world/croatiaTerrain';
 import type {
   BoatId,
   CameraViewMode,
@@ -190,54 +191,340 @@ function createDistantVessel(hullColor: number): { group: THREE.Group; dispose: 
   };
 }
 
-function createCroatiaLand(fromHub: { lon: number; lat: number }, toHub: { lon: number; lat: number }, totalDistanceNm: number) {
+function createCroatiaLand(
+  fromHub: { lon: number; lat: number },
+  toHub: { lon: number; lat: number },
+  totalDistanceNm: number,
+  isSoftwareGl: boolean,
+  textures: ProceduralTextureSet,
+) {
   const group = new THREE.Group();
-  const frame = createCroatiaRouteFrame(fromHub, toHub, totalDistanceNm);
-  const material = new THREE.MeshStandardMaterial({
-    color: 0x68785d,
-    roughness: 0.98,
+  const disposables: Array<{ dispose: () => void }> = [];
+  let disposed = false;
+  const data = buildCroatiaTerrainData(
+    fromHub,
+    toHub,
+    totalDistanceNm,
+    PASSAGE_NM_TO_WORLD_M,
+    isSoftwareGl,
+  );
+
+  // 1. Exact Natural Earth coastline limestone shingle apron at y = 0.22 m (eliminates any coastal gap)
+  const shoreMat = new THREE.MeshStandardMaterial({
+    color: 0xe6decb,
+    map: textures.coastTerrainTex,
+    roughness: 0.94,
+    metalness: 0.01,
     side: THREE.DoubleSide,
   });
+  disposables.push(shoreMat);
 
-  for (const feature of CROATIA_COAST_DATA.features) {
-    for (const polygon of feature.geometry.coordinates) {
-      if (!polygon.length) continue;
-      const shape = new THREE.Shape();
-      const appendRing = (path: THREE.Path | THREE.Shape, ring: number[][]) => {
-        const points = ring.length > 1 ? ring.slice(0, -1) : ring;
-        points.forEach(([lon, lat], index) => {
-          const projected = croatiaPointToScene({ lon, lat }, frame, 0, 0, PASSAGE_NM_TO_WORLD_M);
-          const mapX = projected.x;
-          const mapY = -projected.z;
-          if (index === 0) path.moveTo(mapX, mapY);
-          else path.lineTo(mapX, mapY);
-        });
-        path.closePath();
-      };
-
-      appendRing(shape, polygon[0]);
-      for (const holeRing of polygon.slice(1)) {
-        const hole = new THREE.Path();
-        appendRing(hole, holeRing);
-        shape.holes.push(hole);
-      }
-
-      const geometry = new THREE.ShapeGeometry(shape);
-      geometry.rotateX(-Math.PI / 2);
-      geometry.translate(0, 0.35, 0);
-      const land = new THREE.Mesh(geometry, material);
-      land.receiveShadow = true;
-      group.add(land);
+  for (const poly of data.shorePolygons) {
+    if (!poly.rings.length || poly.rings[0].length < 3) continue;
+    const shape = new THREE.Shape();
+    const appendRing = (path: THREE.Path | THREE.Shape, ring: Array<{ x: number; z: number }>) => {
+      ring.forEach((pt, idx) => {
+        const mapX = pt.x;
+        const mapY = -pt.z;
+        if (idx === 0) path.moveTo(mapX, mapY);
+        else path.lineTo(mapX, mapY);
+      });
+      path.closePath();
+    };
+    appendRing(shape, poly.rings[0]);
+    for (const holeRing of poly.rings.slice(1)) {
+      if (holeRing.length < 3) continue;
+      const hole = new THREE.Path();
+      appendRing(hole, holeRing);
+      shape.holes.push(hole);
     }
+    const shoreGeo = new THREE.ShapeGeometry(shape);
+    shoreGeo.rotateX(-Math.PI / 2);
+    shoreGeo.translate(0, 0.22, 0);
+    disposables.push(shoreGeo);
+    const shoreMesh = new THREE.Mesh(shoreGeo, shoreMat);
+    shoreMesh.receiveShadow = !isSoftwareGl;
+    group.add(shoreMesh);
+  }
+
+  // 2. Stratified 3D Dalmatian coastal hills, karst ridges & island peaks
+  if (data.indices.length > 0) {
+    const terrainGeo = new THREE.BufferGeometry();
+    terrainGeo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    terrainGeo.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+    const vertCount = data.positions.length / 3;
+    const terrainUvs = new Float32Array(vertCount * 2);
+    for (let i = 0; i < vertCount; i += 1) {
+      terrainUvs[i * 2] = data.positions[i * 3] / 36;
+      terrainUvs[i * 2 + 1] = data.positions[i * 3 + 2] / 36;
+    }
+    terrainGeo.setAttribute('uv', new THREE.BufferAttribute(terrainUvs, 2));
+    terrainGeo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    terrainGeo.computeVertexNormals();
+    terrainGeo.computeBoundingSphere();
+    const terrainMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.coastTerrainTex,
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.02,
+      flatShading: isSoftwareGl,
+    });
+    disposables.push(terrainGeo, terrainMat);
+    const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+    terrainMesh.receiveShadow = !isSoftwareGl;
+    terrainMesh.castShadow = !isSoftwareGl;
+    group.add(terrainMesh);
+  }
+
+  // 3. Instanced Mediterranean pines/cypress & pale limestone karst rocks
+  const treeCount = Math.floor(data.trees.length / 5);
+  if (treeCount > 0) {
+    const crownGeo = new THREE.ConeGeometry(2.3, 6.2, 6);
+    const crownMat = new THREE.MeshStandardMaterial({ color: 0x3b5c37, roughness: 0.94 });
+    const trunkGeo = new THREE.CylinderGeometry(0.2, 0.32, 2.8, 5);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x674f38, roughness: 0.92 });
+    disposables.push(crownGeo, crownMat, trunkGeo, trunkMat);
+
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, treeCount);
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    const m = new THREE.Matrix4();
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3();
+    for (let i = 0; i < treeCount; i += 1) {
+      const off = i * 5;
+      const sc = data.trees[off + 3];
+      q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, data.trees[off + 4]);
+      s.set(sc, sc, sc);
+      p.set(data.trees[off], data.trees[off + 1] + 1.2 * sc, data.trees[off + 2]);
+      m.compose(p, q, s);
+      trunks.setMatrixAt(i, m);
+      p.y += 3.6 * sc;
+      m.compose(p, q, s);
+      crowns.setMatrixAt(i, m);
+    }
+    trunks.instanceMatrix.needsUpdate = true;
+    crowns.instanceMatrix.needsUpdate = true;
+    trunks.frustumCulled = crowns.frustumCulled = false;
+    group.add(trunks, crowns);
+  }
+
+  const rockCount = Math.floor(data.rocks.length / 5);
+  if (rockCount > 0) {
+    const rockGeo = new THREE.DodecahedronGeometry(1.4, 0);
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0xb7b1a3, roughness: 0.98 });
+    disposables.push(rockGeo, rockMat);
+    const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+    const m = new THREE.Matrix4();
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3();
+    for (let i = 0; i < rockCount; i += 1) {
+      const off = i * 5;
+      const sc = data.rocks[off + 3];
+      q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, data.rocks[off + 4]);
+      s.set(sc, sc * 0.65, sc * 0.85);
+      p.set(data.rocks[off], data.rocks[off + 1] + sc * 0.35, data.rocks[off + 2]);
+      m.compose(p, q, s);
+      rocks.setMatrixAt(i, m);
+    }
+    rocks.instanceMatrix.needsUpdate = true;
+    rocks.frustumCulled = false;
+    group.add(rocks);
+  }
+
+  // 4. Dalmatian limestone harbors (quay, jetty, Venetian bell-tower/beacon, terracotta townhouses)
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: 0xf0ebe0,
+    map: textures.stoneQuayTex,
+    bumpMap: textures.stoneQuayBump,
+    bumpScale: 0.06,
+    roughness: 0.88,
+  });
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xebe4d6, roughness: 0.84 });
+  const roofMat = new THREE.MeshStandardMaterial({
+    color: 0xf4ece6,
+    map: textures.terracottaRoofTex,
+    roughness: 0.86,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x3b586e, roughness: 0.8 });
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xffe8a0,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 1.3,
+  });
+  const boatHullMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+  const boatSailMat = new THREE.MeshStandardMaterial({ color: 0xf4efe4, roughness: 0.84, side: THREE.DoubleSide });
+  disposables.push(stoneMat, wallMat, roofMat, trimMat, beaconMat, boatHullMat, boatSailMat);
+
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const roofGeo = new THREE.ConeGeometry(0.8, 0.5, 4);
+  const towerGeo = new THREE.CylinderGeometry(1.1, 1.5, 14, 8);
+  const beaconGeo = new THREE.SphereGeometry(1.05, 8, 6);
+  const smallHullGeo = new THREE.BoxGeometry(6.8, 0.9, 2.2);
+  const smallMastGeo = new THREE.CylinderGeometry(0.07, 0.1, 7.6, 5);
+  const smallSailGeo = new THREE.PlaneGeometry(3.4, 4.9);
+  disposables.push(boxGeo, roofGeo, towerGeo, beaconGeo, smallHullGeo, smallMastGeo, smallSailGeo);
+
+  for (const port of data.ports) {
+    const portOrigin = new THREE.Group();
+    portOrigin.position.set(port.shoreX, 0, port.shoreZ);
+    portOrigin.rotation.y = port.yawRad;
+
+    // Riva waterfront promenade + stone pier extending 20 m toward open channel (staying >=50m clear of spawn)
+    const riva = new THREE.Mesh(boxGeo, stoneMat);
+    riva.scale.set(9, 2.0, 44);
+    riva.position.set(-2, 1.0, 0);
+    portOrigin.add(riva);
+
+    const pier = new THREE.Mesh(boxGeo, stoneMat);
+    pier.scale.set(20, 1.6, 5.5);
+    pier.position.set(10, 0.8, 0);
+    portOrigin.add(pier);
+
+    const breakwater = new THREE.Mesh(boxGeo, stoneMat);
+    breakwater.scale.set(14, 2.1, 4.2);
+    breakwater.position.set(12, 1.05, -14);
+    portOrigin.add(breakwater);
+
+    // Venetian stone harbor tower & beacon on breakwater head
+    const tower = new THREE.Mesh(towerGeo, wallMat);
+    tower.position.set(17, 7.2, -14);
+    const beacon = new THREE.Mesh(beaconGeo, beaconMat);
+    beacon.position.set(17, 14.8, -14);
+    portOrigin.add(tower, beacon);
+
+    // Terracotta-roofed Dalmatian limestone old-town houses rising behind the riva
+    for (let i = 0; i < 7; i += 1) {
+      const row = i % 2;
+      const col = Math.floor(i / 2);
+      const hx = -9 - row * 9;
+      const hz = (col - 1.5) * 11 + (row * 4 - 2);
+      const hw = 6.2 + (i % 3) * 1.1;
+      const hd = 6.0 + ((i + 1) % 3) * 0.9;
+      const hh = 5.2 + (i % 3) * 2.2;
+      const house = new THREE.Mesh(boxGeo, wallMat);
+      house.scale.set(hw, hh, hd);
+      house.position.set(hx, hh * 0.5 + 1.2, hz);
+      const roof = new THREE.Mesh(roofGeo, roofMat);
+      roof.scale.set(hw, 3.0, hd);
+      roof.position.set(hx, hh + 1.9, hz);
+      roof.rotation.y = Math.PI * 0.25;
+      portOrigin.add(house, roof);
+    }
+
+    // Two small local sailboats moored alongside the stone pier
+    for (let b = 0; b < 2; b += 1) {
+      const zb = b === 0 ? 7.5 : -6.8;
+      const xb = 12 + b * 4;
+      const hull = new THREE.Mesh(smallHullGeo, boatHullMat);
+      hull.position.set(xb, 0.35, zb);
+      const mast = new THREE.Mesh(smallMastGeo, trimMat);
+      mast.position.set(xb, 4.2, zb);
+      const sail = new THREE.Mesh(smallSailGeo, boatSailMat);
+      sail.position.set(xb, 4.2, zb + 1.2);
+      portOrigin.add(hull, mast, sail);
+    }
+
+    // CC0 Kenney Adriatic waterfront props & IALA channel buoys (strictly inside coastClearanceM >= 75m)
+    const isDisposed = () => disposed;
+    placeCoastalAsset(portOrigin, 'lighthouse-tower', {
+      x: 15,
+      y: 1.9,
+      z: 14,
+      targetHeightM: 12.5,
+      rotY: 0,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portOrigin, 'wooden-dock', {
+      x: 20,
+      y: 0.25,
+      z: 5.5,
+      targetHeightM: 2.1,
+      rotY: Math.PI * 0.5,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portOrigin, 'harbor-roof', {
+      x: -2,
+      y: 2.0,
+      z: -14,
+      targetHeightM: 5.0,
+      rotY: 0,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portOrigin, 'rowboat', {
+      x: 13,
+      y: 0.1,
+      z: -6.5,
+      targetHeightM: 1.45,
+      rotY: 0.5,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portOrigin, 'lantern', {
+      x: 17,
+      y: 1.6,
+      z: 2.0,
+      targetHeightM: 3.2,
+      rotY: 0,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portOrigin, 'barrel', {
+      x: 0.5,
+      y: 2.0,
+      z: -6,
+      targetHeightM: 1.35,
+      rotY: 0.3,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portOrigin, 'crate', {
+      x: 1.5,
+      y: 2.0,
+      z: -4.4,
+      targetHeightM: 1.25,
+      rotY: -0.2,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portOrigin, 'pine-tree', {
+      x: -11,
+      y: 1.4,
+      z: 18,
+      targetHeightM: 8.6,
+      rotY: 1.1,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portOrigin, 'coastal-rocks', {
+      x: 3,
+      y: 0.1,
+      z: 19,
+      targetHeightM: 2.8,
+      rotY: 0.8,
+      isSoftwareGl,
+      isDisposed,
+    });
+
+    const portBuoy = createIalaBuoy('port', isSoftwareGl, disposables);
+    portBuoy.position.set(28, 0, -18);
+    const stbdBuoy = createIalaBuoy('starboard', isSoftwareGl, disposables);
+    stbdBuoy.position.set(28, 0, 18);
+    portOrigin.add(portBuoy, stbdBuoy);
+
+    group.add(portOrigin);
   }
 
   return {
     group,
     dispose: () => {
-      group.children.forEach((child) => {
-        if (child instanceof THREE.Mesh) child.geometry.dispose();
-      });
-      material.dispose();
+      disposed = true;
+      disposables.forEach((d) => d.dispose());
     },
   };
 }
@@ -703,6 +990,8 @@ export class SailingSceneController {
       portRegionForHub(departureHub),
       archetypeForHub(departureHub),
       this.isSoftwareGl,
+      false,
+      this.textures,
     );
     this.destinationIsland = createIslandGroup(
       destinationHub.id,
@@ -710,6 +999,7 @@ export class SailingSceneController {
       archetypeForHub(destinationHub),
       this.isSoftwareGl,
       true,
+      this.textures,
     );
     scene.add(this.departureIsland.group, this.destinationIsland.group);
     this.updateCroatiaCoast(initialState, departureHub, destinationHub);
@@ -964,6 +1254,8 @@ export class SailingSceneController {
         portRegionForHub(departureHub),
         archetypeForHub(departureHub),
         this.isSoftwareGl,
+        false,
+        this.textures,
       );
       this.scene.add(nextIsland.group);
       this.scene.remove(this.departureIsland.group);
@@ -979,6 +1271,7 @@ export class SailingSceneController {
         archetypeForHub(destinationHub),
         this.isSoftwareGl,
         true,
+        this.textures,
       );
       this.scene.add(nextIsland.group);
       this.scene.remove(this.destinationIsland.group);
@@ -1133,6 +1426,8 @@ export class SailingSceneController {
           departureHub,
           destinationHub,
           state.passage.totalDistanceNm,
+          this.isSoftwareGl,
+          this.textures,
         );
         this.scene.add(this.croatiaCoast.group);
       }
@@ -1511,6 +1806,9 @@ export class SailingSceneController {
         this.ultraOcean.update(this.renderer, this.camera, dt, weatherParams, {
           offsetX: state.passage.xNm * 60,
           offsetZ: state.passage.zNm * 60,
+          spectralTime: this.elapsedSec,
+          waveHeightM: state.weather.waveHeightM,
+          boatSpeedKts: state.boatSpeedKts,
           sunDir: this.oceanUniforms.uSunDir.value,
           sunColor: this.sunLight.color,
           skyHorizon: this.oceanUniforms.uSkyHorizon.value,

@@ -15,7 +15,7 @@ export function SailingLessonCard({ sim }: SailingLessonCardProps) {
 
   return (
     <section
-      className={`pointer-events-auto fixed bottom-[6.5rem] left-3 z-20 overflow-hidden rounded-xl border border-slate-600/80 bg-slate-950/95 shadow-2xl backdrop-blur ${
+      className={`pointer-events-auto fixed bottom-[26.5rem] lg:bottom-[10rem] xl:bottom-[6.5rem] left-3 z-20 overflow-hidden rounded-xl border border-slate-600/80 bg-slate-950/94 shadow-2xl ${
         collapsed ? 'w-fit max-w-[210px]' : 'w-[min(92vw,320px)]'
       }`}
       aria-label="Sailing fundamentals guide"

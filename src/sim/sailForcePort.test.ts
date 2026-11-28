@@ -334,12 +334,34 @@ test('Step 5: Full Sim has all overrides off, output equals pure port, and reali
   assert.ok(Math.abs(out.fLatSignedN - pureLatN) < 1e-6, 'Full Sim fLatSignedN equals pure foil port');
   assert.ok(Math.abs(out.heelingTorqueNm - pureTorqueNm) < 1e-6, 'Full Sim heelingTorqueNm equals pure GZ port');
 
+  const outAtEqHeel = solveFoilAndManeuver({ ...fullState, heelDeg: out.targetHeelDeg }, awaDeg, awsKts, 0);
   const rmAtHeel = computeGzRightingMomentNm(contessa.displacementKg, Math.abs(out.targetHeelDeg), contessa.gzCurve, 1.0);
-  const effHmAtHeel = Math.abs(pureTorqueNm) * Math.pow(Math.cos(degToRad(out.targetHeelDeg)), HYDRO_TUNING.heelAerodynamicCosExp);
+  const cosFactor =
+    HYDRO_TUNING.heelAerodynamicCosExp > 0
+      ? Math.pow(Math.max(0.25, Math.cos(degToRad(out.targetHeelDeg))), HYDRO_TUNING.heelAerodynamicCosExp)
+      : 1;
+  const effHmAtHeel = Math.abs(outAtEqHeel.heelingTorqueNm) * cosFactor;
   assert.ok(Math.abs(rmAtHeel - effHmAtHeel) < 25, 'Full Sim heel balances GZ righting moment equation');
 
-  const hullResAtTarget = evaluateHullResistance('contessa-32', contessa.delftHull, out.targetSpeedKts / 1.94384, 0, contessa.keelType, 1, 1, 1, false);
-  assert.ok(Math.abs(hullResAtTarget.totalDragN - pureDriveN) < 25, 'Full Sim target speed balances Delft+ITTC-57 resistance');
+  const hullResAtTarget = evaluateHullResistance(
+    'contessa-32',
+    contessa.delftHull,
+    out.targetSpeedKts / 1.94384,
+    Math.abs(out.targetHeelDeg),
+    contessa.keelType,
+    1,
+    1,
+    1,
+    false,
+  );
+  const ovpMult =
+    Math.abs(out.targetHeelDeg) > contessa.maxSafeHeelDeg
+      ? 1 + (Math.abs(out.targetHeelDeg) - contessa.maxSafeHeelDeg) * HYDRO_TUNING.overpowerHullDragCoeff
+      : 1;
+  assert.ok(
+    Math.abs(hullResAtTarget.totalDragN * ovpMult - outAtEqHeel.fDriveN) < 25,
+    'Full Sim target speed balances heeled Delft+ITTC-57 resistance',
+  );
 
   // 3. Arcade, Cruising, and Full Sim execute IDENTICAL solver equations when inputs are trimmed & within heel cap / calm water
   const optSheet = Math.round(tillerOptimalSheet(90) * 100);

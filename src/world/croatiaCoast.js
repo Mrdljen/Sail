@@ -111,11 +111,13 @@ export function croatiaDepthAtPassage(frame, xNm, zNm) {
   return croatiaPassageIsOnLand(frame, xNm, zNm) ? 0 : CROATIA_NOMINAL_WATER_DEPTH_M;
 }
 
-/** Keep the last safe passage point when a movement step intersects simplified land. */
+/** Keep safe open water on land contact, allowing tangential wall-slide / seaward escape without tunneling. */
 export function resolveCroatiaPassageStep(frame, previous, candidate) {
   const distanceNm = Math.hypot(candidate.xNm - previous.xNm, candidate.zNm - previous.zNm);
   const sampleCount = Math.max(1, Math.ceil(distanceNm / CROATIA_COLLISION_SAMPLE_SPACING_NM));
   let hitLand = false;
+  let lastSafeX = previous.xNm;
+  let lastSafeZ = previous.zNm;
   for (let sample = 1; sample <= sampleCount; sample += 1) {
     const progress = sample / sampleCount;
     const sampleX = previous.xNm + (candidate.xNm - previous.xNm) * progress;
@@ -124,12 +126,56 @@ export function resolveCroatiaPassageStep(frame, previous, candidate) {
       hitLand = true;
       break;
     }
+    lastSafeX = sampleX;
+    lastSafeZ = sampleZ;
   }
+  if (!hitLand) {
+    return {
+      xNm: candidate.xNm,
+      zNm: candidate.zNm,
+      depthM: CROATIA_NOMINAL_WATER_DEPTH_M,
+      hitLand: false,
+    };
+  }
+
+  // For live sailing steps (<= 0.5 NM), advance up to lastSafe and slide tangentially so boats never wedge permanently on land
+  const dx = candidate.xNm - previous.xNm;
+  const dz = candidate.zNm - previous.zNm;
+  let safeX = distanceNm <= 0.5 ? lastSafeX : previous.xNm;
+  let safeZ = distanceNm <= 0.5 ? lastSafeZ : previous.zNm;
+  if (distanceNm <= 0.5) {
+    if (Math.abs(dx) > 1e-6 && !croatiaPassageIsOnLand(frame, previous.xNm + dx * 0.6, previous.zNm)) {
+      safeX = previous.xNm + dx * 0.6;
+      safeZ = previous.zNm;
+    } else if (Math.abs(dz) > 1e-6 && !croatiaPassageIsOnLand(frame, previous.xNm, previous.zNm + dz * 0.6)) {
+      safeX = previous.xNm;
+      safeZ = previous.zNm + dz * 0.6;
+    }
+  }
+  if (croatiaPassageIsOnLand(frame, safeX, safeZ)) {
+    // Seaward radial escape if an existing point ever sits inside land
+    for (const rNm of [0.05, 0.12, 0.25, 0.5]) {
+      let escaped = false;
+      for (let a = 0; a < 8; a += 1) {
+        const ang = (a / 8) * Math.PI * 2;
+        const tx = previous.xNm + Math.cos(ang) * rNm;
+        const tz = previous.zNm + Math.sin(ang) * rNm;
+        if (!croatiaPassageIsOnLand(frame, tx, tz)) {
+          safeX = tx;
+          safeZ = tz;
+          escaped = true;
+          break;
+        }
+      }
+      if (escaped) break;
+    }
+  }
+
   return {
-    xNm: hitLand ? previous.xNm : candidate.xNm,
-    zNm: hitLand ? previous.zNm : candidate.zNm,
-    depthM: hitLand ? 0 : CROATIA_NOMINAL_WATER_DEPTH_M,
-    hitLand,
+    xNm: safeX,
+    zNm: safeZ,
+    depthM: 0,
+    hitLand: true,
   };
 }
 
@@ -172,6 +218,103 @@ export function croatiaPolygonToScene(rings, frame, boatXNm, boatZNm, sceneMeter
   return rings.map((ring) =>
     ring.map(([lon, lat]) => croatiaPointToScene({ lon, lat }, frame, boatXNm, boatZNm, sceneMetersPerNm)),
   );
+}
+
+function distanceToSegmentM(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+  const cx = ax + t * dx;
+  const cy = ay + t * dy;
+  return {
+    distanceM: Math.hypot(px - cx, py - cy),
+    closestEast: cx,
+    closestNorth: cy,
+  };
+}
+
+/**
+ * Nearest coastline edge in projected Web Mercator coordinates and geographic distance in meters.
+ */
+export function findNearestCroatiaCoastPoint(lon, lat) {
+  const p = projectLonLat({ lon, lat });
+  let bestDistM = Infinity;
+  let bestEast = p.east;
+  let bestNorth = p.north;
+
+  for (const feature of CROATIA_COAST_DATA.features) {
+    for (const polygon of feature.geometry.coordinates) {
+      for (const ring of polygon) {
+        for (let i = 0; i < ring.length - 1; i += 1) {
+          const a = projectLonLat({ lon: ring[i][0], lat: ring[i][1] });
+          const b = projectLonLat({ lon: ring[i + 1][0], lat: ring[i + 1][1] });
+          const hit = distanceToSegmentM(p.east, p.north, a.east, a.north, b.east, b.north);
+          if (hit.distanceM < bestDistM) {
+            bestDistM = hit.distanceM;
+            bestEast = hit.closestEast;
+            bestNorth = hit.closestNorth;
+          }
+        }
+      }
+    }
+  }
+
+  const shoreGeo = unprojectEastNorth({ east: bestEast, north: bestNorth });
+  return {
+    lon: shoreGeo.lon,
+    lat: shoreGeo.lat,
+    distanceGeoM: bestDistM,
+    east: bestEast,
+    north: bestNorth,
+  };
+}
+
+/** Minimum distance in projected Web Mercator meters from `(lon, lat)` to any Croatian polygon edge. */
+export function croatiaCoastDistanceGeoM(lon, lat) {
+  return findNearestCroatiaCoastPoint(lon, lat).distanceGeoM;
+}
+
+/** Minimum distance in 3D scene meters from route `(xNm, zNm)` to the Croatian coastline. */
+export function croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm = 55) {
+  const geo = croatiaRoutePositionToGeo(frame, xNm, zNm);
+  if (croatiaContainsLand(geo.lon, geo.lat)) return 0;
+  const geoDistM = croatiaCoastDistanceGeoM(geo.lon, geo.lat);
+  return geoDistM * (sceneMetersPerNm / frame.projectedMetersPerNm);
+}
+
+/**
+ * Finds a guaranteed open-water spawn `(xNm, zNm)` along the Croatian passage at least
+ * `minSceneClearanceM` (default 75m, strictly >= 50m) from all shorelines & piers, and unobstructed ahead.
+ */
+export function findClearCroatiaSpawn(frame, sceneMetersPerNm = 55, minSceneClearanceM = 75) {
+  const minForwardClearNm = Math.max(2.2, (minSceneClearanceM * 2.5) / sceneMetersPerNm);
+  const candidateOffsets = [0, 0.25, -0.25, 0.5, -0.5, 0.85, -0.85, 1.25, -1.25];
+  const candidateX = [0.9, 1.2, 1.55, 1.95, 2.4];
+
+  for (const xNm of candidateX) {
+    for (const zNm of candidateOffsets) {
+      if (croatiaPassageIsOnLand(frame, xNm, zNm)) continue;
+      const clearanceM = croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm);
+      if (clearanceM < minSceneClearanceM) continue;
+      let clearAhead = true;
+      for (let look = 0.25; look <= minForwardClearNm; look += 0.35) {
+        if (croatiaPassageIsOnLand(frame, xNm + look, zNm)) {
+          clearAhead = false;
+          break;
+        }
+      }
+      if (clearAhead) {
+        return { xNm, zNm, clearanceM };
+      }
+    }
+  }
+
+  return {
+    xNm: 1.2,
+    zNm: 0,
+    clearanceM: croatiaSceneClearanceM(frame, 1.2, 0, sceneMetersPerNm),
+  };
 }
 
 /** Bounds derived from the bundled geometry, useful for regional chart projection. */

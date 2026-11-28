@@ -23,6 +23,7 @@ export const SAIL_TUNING = {
     sheetAngleMaxDeg: 62, // guess: maximum staysail eased angle off centerline
     chordLengthFrac: 0.24, // guess: representative staysail chord as fraction of boatLengthM
   },
+  cutterDualForesailEfficiency: 0.82, // guess: slot interference when outer yankee jib & inner staysail are both sheeted
   // guess: Arcade realism assist tuning (auto-trim blend & head-to-wind escape thrust)
   arcadeAutoTrimBlend: 0.70,
   arcadeMinForwardCoeff: 0.22,
@@ -131,23 +132,27 @@ export function computeRiggingFailureChance(
 
 export const HYDRO_TUNING = {
   waterRhoKgM3: 1025, // ref: bythelee/Water.js:L35 (standard seawater density)
-  delftOutOfRangeResiduaryMult: 1.14, // guess: residuary correction when hull falls outside Delft DSYHS fin-keel bounds (e.g. Rustler 36 long-keel)
-  delftLongKeelAppendageDragMult: 1.22, // guess: additional wetted appendage/keel-skeg form drag multiplier for long/full-keel cruisers
+  delftOutOfRangeResiduaryMult: 1.18, // guess: residuary correction when hull falls outside Delft DSYHS fin-keel bounds (e.g. Rustler 36 long-keel, Elan 19 wide beam)
+  delftLongKeelAppendageDragMult: 1.24, // guess: additional wetted appendage/keel-skeg form drag multiplier for long/full-keel cruisers
   delftFinKeelAppendageDragFrac: 0.14, // guess: appendage (keel+rudder) frictional+form drag fraction atop canoe-body ITTC-57
+  delftWaveWallFn: 0.46, // guess: Froude threshold (~1.15x displacement hull speed) where cruising hulls encounter transom squat & wave-wall climb
+  delftWaveWallExp: 5.2, // guess: wave-barrier power climb above delftWaveWallFn preventing unrealistic displacement broad-reach speeds
+  delftPostPlanarResiduaryExp: 5.5, // guess: displacement wave-barrier steepness exponent above Delft Fn=0.6 upper bound
+  heelResiduaryDragCoeff: 0.45, // guess: heeled asymmetric wave-making residuary growth at (heelDeg / 30)^2
+  overpowerHullDragCoeff: 0.085, // guess: lee-rail immersion & weather-helm drag slope past maxSafeHeelDeg
   hullDragCd: 0.028, // guess: legacy fallback [wing_sur] coefficient
   hullSpeedLengthRefRatioMin: 0.75, // guess: boatLengthM ratio clamp min
   hullSpeedLengthRefRatioMax: 1.35, // guess: boatLengthM ratio clamp max
   hullSpeedWallStartFrac: 0.78, // guess: legacy wave-making wall onset fraction
   hullSpeedWallSpanFrac: 0.42, // guess: legacy wave-making wall span fraction
   hullSpeedWallGainFrac: 0.36, // guess: legacy wave-making asymptotic excess gain
-  maxTargetHullSpeedMult: 1.18, // guess: upper clamp on steady-state target speed vs hullSpeedKts
   keelLiftSlope: 4.6, // guess: keel hydrodynamic lift slope for leeway estimation
   leewayMaxDeg: 12, // guess: max steady-state leeway estimate (deg)
   leewayCutoffAwaDeg: 120, // guess: negligible leeway when running downwind
   gravityMs2: 9.81, // ref: bythelee/SailEnv.js:L65 (gravitational acceleration)
   rightingMomentScale: 0.72, // guess: legacy linear-sin fallback scale
-  heelingMomentArmScale: 0.56, // guess: lateral force to roll lever calibration against GZ curve
-  heelAerodynamicCosExp: 1.2, // guess: cos(heel)^k aerodynamic heeling reduction with heel angle
+  heelingMomentArmScale: 1.0, // guess: full CE-to-CLR roll lever with per-boat waterline+draft arms in reefPoints
+  heelAerodynamicCosExp: 0.0, // guess: cross-wind cos(heel) projection already applied in 3D rig frame evalSailInVesselFrame (no double-counting)
   overpowerDragSlope: 0.022, // guess: heel-induced drag penalty slope past maxSafeHeelDeg
   overpowerDragMin: 0.58, // guess: floor on overpower speed multiplier
   waveSlamMinWaveM: 1.0, // guess: significant wave height onset for bow slamming

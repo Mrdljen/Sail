@@ -6,7 +6,7 @@ import {
 
 export const PASSAGE_NM_TO_WORLD_M = 55;
 export const COVE_ARRIVAL_DISTANCE_NM = 2.2;
-export const SHORELINE_CLEARANCE_M = 35;
+export const SHORELINE_CLEARANCE_M = 114;
 
 const samplerCache = new Map<string, IslandHeightSampler>();
 

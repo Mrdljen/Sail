@@ -184,16 +184,16 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
       roughnessK: 8e-6, // guess: clinker planking roughness
     },
     gzCurve: {
-      gm0M: 0.84, // guess: Folkboat initial GM_0
+      gm0M: 0.72, // guess: narrow-beamed Folkboat initial GM_0
       gzMaxM: 0.56, // guess: peak GZ arm (m)
       maxGzAngleDeg: 58, // guess
       vanishingStabilityDeg: 128, // guess: AVS (deg)
     },
     reefPoints: [
-      { mainAreaFrac: 1.0, mainCeHeightM: 3.05, jibAreaFrac: 1.0, jibCeHeightM: 2.68, staysailAreaFrac: 0, staysailCeHeightM: 0 },
-      { mainAreaFrac: 0.74, mainCeHeightM: 2.52, jibAreaFrac: 0.84, jibCeHeightM: 2.36, staysailAreaFrac: 0, staysailCeHeightM: 0 },
-      { mainAreaFrac: 0.48, mainCeHeightM: 2.02, jibAreaFrac: 0.64, jibCeHeightM: 2.06, staysailAreaFrac: 0, staysailCeHeightM: 0 },
-    ], // guess: Folkboat deep-reefing luff/CE geometry
+      { mainAreaFrac: 1.0, mainCeHeightM: 3.38, jibAreaFrac: 1.0, jibCeHeightM: 2.98, staysailAreaFrac: 0, staysailCeHeightM: 0 },
+      { mainAreaFrac: 0.74, mainCeHeightM: 2.78, jibAreaFrac: 0.84, jibCeHeightM: 2.62, staysailAreaFrac: 0, staysailCeHeightM: 0 },
+      { mainAreaFrac: 0.45, mainCeHeightM: 2.45, jibAreaFrac: 0.50, jibCeHeightM: 2.36, staysailAreaFrac: 0, staysailCeHeightM: 0 },
+    ], // guess: Folkboat deep-reefing luff/CE-to-CLR geometry
     defaultCfg: {
       boatLengthM: 7.64,
       massKg: 1950,
@@ -253,16 +253,16 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
       roughnessK: 5e-6, // guess
     },
     gzCurve: {
-      gm0M: 1.02, // guess: Contessa 32 high ballast ratio GM_0
+      gm0M: 0.86, // guess: Contessa 32 narrow-beam fin-and-skeg GM_0
       gzMaxM: 0.68, // guess: peak GZ arm (m)
       maxGzAngleDeg: 64, // guess
       vanishingStabilityDeg: 136, // published Fastnet-class Contessa 32 AVS (~136 deg)
     },
     reefPoints: [
-      { mainAreaFrac: 1.0, mainCeHeightM: 3.78, jibAreaFrac: 1.0, jibCeHeightM: 3.35, staysailAreaFrac: 0, staysailCeHeightM: 0 },
-      { mainAreaFrac: 0.72, mainCeHeightM: 3.12, jibAreaFrac: 0.85, jibCeHeightM: 2.95, staysailAreaFrac: 0, staysailCeHeightM: 0 },
-      { mainAreaFrac: 0.46, mainCeHeightM: 2.48, jibAreaFrac: 0.65, jibCeHeightM: 2.56, staysailAreaFrac: 0, staysailCeHeightM: 0 },
-    ], // guess: Contessa 32 offshore slab-reef geometry
+      { mainAreaFrac: 1.0, mainCeHeightM: 4.55, jibAreaFrac: 1.0, jibCeHeightM: 4.05, staysailAreaFrac: 0, staysailCeHeightM: 0 },
+      { mainAreaFrac: 0.72, mainCeHeightM: 3.74, jibAreaFrac: 0.85, jibCeHeightM: 3.55, staysailAreaFrac: 0, staysailCeHeightM: 0 },
+      { mainAreaFrac: 0.46, mainCeHeightM: 2.96, jibAreaFrac: 0.65, jibCeHeightM: 3.08, staysailAreaFrac: 0, staysailCeHeightM: 0 },
+    ], // guess: Contessa 32 offshore slab-reef CE-to-CLR geometry
     defaultCfg: {
       boatLengthM: 9.75,
       massKg: 4300,
@@ -322,16 +322,16 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
       roughnessK: 5e-6, // guess
     },
     gzCurve: {
-      gm0M: 1.12, // guess: Rustler 36 heavy displacement GM_0
-      gzMaxM: 0.76, // guess: peak GZ arm (m)
+      gm0M: 0.84, // guess: Rustler 36 long-keel cruising GM_0
+      gzMaxM: 0.66, // guess: peak GZ arm (m)
       maxGzAngleDeg: 66, // guess
       vanishingStabilityDeg: 134, // guess: bluewater cruiser AVS (deg)
     },
     reefPoints: [
-      { mainAreaFrac: 1.0, mainCeHeightM: 4.25, jibAreaFrac: 1.0, jibCeHeightM: 3.75, staysailAreaFrac: 1.0, staysailCeHeightM: 2.52 },
-      { mainAreaFrac: 0.73, mainCeHeightM: 3.52, jibAreaFrac: 0.82, jibCeHeightM: 3.32, staysailAreaFrac: 1.0, staysailCeHeightM: 2.52 },
-      { mainAreaFrac: 0.47, mainCeHeightM: 2.82, jibAreaFrac: 0.60, jibCeHeightM: 2.90, staysailAreaFrac: 0.90, staysailCeHeightM: 2.35 },
-    ], // guess: Rustler 36 cutter reef-point & inner staysail geometry
+      { mainAreaFrac: 1.0, mainCeHeightM: 5.80, jibAreaFrac: 1.0, jibCeHeightM: 5.10, staysailAreaFrac: 1.0, staysailCeHeightM: 3.45 },
+      { mainAreaFrac: 0.73, mainCeHeightM: 4.80, jibAreaFrac: 0.82, jibCeHeightM: 4.50, staysailAreaFrac: 1.0, staysailCeHeightM: 3.45 },
+      { mainAreaFrac: 0.47, mainCeHeightM: 3.85, jibAreaFrac: 0.60, jibCeHeightM: 3.95, staysailAreaFrac: 0.90, staysailCeHeightM: 3.20 },
+    ], // guess: Rustler 36 cutter reef-point CE-to-CLR geometry
     defaultCfg: {
       boatLengthM: 10.7,
       massKg: 7600,
@@ -391,16 +391,16 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
       roughnessK: 5e-6, // guess
     },
     gzCurve: {
-      gm0M: 1.26, // guess: Hallberg-Rassy 42 stiff cruiser GM_0
+      gm0M: 1.06, // guess: Hallberg-Rassy 42 stiff cruiser GM_0
       gzMaxM: 0.84, // guess: peak GZ arm (m)
       maxGzAngleDeg: 65, // guess
       vanishingStabilityDeg: 132, // guess: AVS (deg)
     },
     reefPoints: [
-      { mainAreaFrac: 1.0, mainCeHeightM: 4.85, jibAreaFrac: 1.0, jibCeHeightM: 4.28, staysailAreaFrac: 1.0, staysailCeHeightM: 2.88 },
-      { mainAreaFrac: 0.73, mainCeHeightM: 4.02, jibAreaFrac: 0.84, jibCeHeightM: 3.78, staysailAreaFrac: 1.0, staysailCeHeightM: 2.88 },
-      { mainAreaFrac: 0.48, mainCeHeightM: 3.22, jibAreaFrac: 0.64, jibCeHeightM: 3.32, staysailAreaFrac: 0.90, staysailCeHeightM: 2.68 },
-    ], // guess: Hallberg-Rassy 42 expedition cutter reef-point geometry
+      { mainAreaFrac: 1.0, mainCeHeightM: 6.95, jibAreaFrac: 1.0, jibCeHeightM: 6.12, staysailAreaFrac: 1.0, staysailCeHeightM: 4.10 },
+      { mainAreaFrac: 0.73, mainCeHeightM: 5.75, jibAreaFrac: 0.84, jibCeHeightM: 5.40, staysailAreaFrac: 1.0, staysailCeHeightM: 4.10 },
+      { mainAreaFrac: 0.48, mainCeHeightM: 4.62, jibAreaFrac: 0.64, jibCeHeightM: 4.72, staysailAreaFrac: 0.90, staysailCeHeightM: 3.82 },
+    ], // guess: Hallberg-Rassy 42 expedition cutter reef-point CE-to-CLR geometry
     defaultCfg: {
       boatLengthM: 12.85,
       massKg: 11800,

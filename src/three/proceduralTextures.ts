@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { SimulationState } from '../types/sailing';
 import { BOAT_SPECS } from '../sim/boats';
-import { toMarineInstrumentData } from '../sim/instrumentData';
+import { formatRelativeWindAngle, toMarineInstrumentData } from '../sim/instrumentData';
 
 export interface ProceduralTextureSet {
   teakColor: THREE.CanvasTexture;
@@ -15,6 +15,10 @@ export interface ProceduralTextureSet {
   wakeRadial: THREE.CanvasTexture;
   oceanNormalTex: THREE.DataTexture;
   oceanFoamTex: THREE.DataTexture;
+  stoneQuayTex: THREE.CanvasTexture;
+  stoneQuayBump: THREE.CanvasTexture;
+  terracottaRoofTex: THREE.CanvasTexture;
+  coastTerrainTex: THREE.CanvasTexture;
   chartPlotterTex: THREE.CanvasTexture;
   barometerTex: THREE.CanvasTexture;
   ammeterTex: THREE.CanvasTexture;
@@ -476,6 +480,103 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const wakeRadial = new THREE.CanvasTexture(wakeCanvas);
   wakeRadial.colorSpace = THREE.SRGBColorSpace;
 
+  // 6b. Coastal harbor ashlar masonry + bump map (quays, piers, breakwaters, old-town stone walls)
+  const stoneCanvas = document.createElement('canvas');
+  stoneCanvas.width = 512;
+  stoneCanvas.height = 512;
+  const stCtx = stoneCanvas.getContext('2d')!;
+  const stBumpCanvas = document.createElement('canvas');
+  stBumpCanvas.width = 512;
+  stBumpCanvas.height = 512;
+  const stbCtx = stBumpCanvas.getContext('2d')!;
+  stCtx.fillStyle = '#a89f8e';
+  stCtx.fillRect(0, 0, 512, 512);
+  stbCtx.fillStyle = '#5a5a5a';
+  stbCtx.fillRect(0, 0, 512, 512);
+  const stoneRng = mulberry32(7711);
+  const rows = 8;
+  const rowH = 512 / rows;
+  for (let r = 0; r < rows; r++) {
+    const cols = 6;
+    const colW = 512 / cols;
+    const stagger = (r % 2) * (colW * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const bx = c * colW + stagger;
+      const by = r * rowH;
+      const v = Math.round((stoneRng() - 0.5) * 26);
+      stCtx.fillStyle = `rgb(${210 + v}, ${201 + v}, ${184 + v})`;
+      stCtx.fillRect(bx + 3, by + 3, colW - 6, rowH - 6);
+      // Subtle limestone weathering speckles
+      for (let sp = 0; sp < 10; sp++) {
+        stCtx.fillStyle = stoneRng() > 0.5 ? 'rgba(255,252,244,0.16)' : 'rgba(95,86,74,0.14)';
+        stCtx.fillRect(
+          bx + 5 + stoneRng() * (colW - 14),
+          by + 5 + stoneRng() * (rowH - 14),
+          4 + stoneRng() * 8,
+          2 + stoneRng() * 5,
+        );
+      }
+      const bv = Math.round(170 + (stoneRng() - 0.5) * 45);
+      stbCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      stbCtx.fillRect(bx + 3, by + 3, colW - 6, rowH - 6);
+    }
+  }
+  const stoneQuayTex = new THREE.CanvasTexture(stoneCanvas);
+  stoneQuayTex.colorSpace = THREE.SRGBColorSpace;
+  stoneQuayTex.wrapS = stoneQuayTex.wrapT = THREE.RepeatWrapping;
+  stoneQuayTex.repeat.set(3, 2);
+  stoneQuayTex.anisotropy = maxAnisotropy;
+
+  const stoneQuayBump = new THREE.CanvasTexture(stBumpCanvas);
+  stoneQuayBump.wrapS = stoneQuayBump.wrapT = THREE.RepeatWrapping;
+  stoneQuayBump.repeat.set(3, 2);
+  stoneQuayBump.anisotropy = maxAnisotropy;
+
+  // 6c. Mediterranean / coastal terracotta clay roof tiles
+  const roofCanvas = document.createElement('canvas');
+  roofCanvas.width = 256;
+  roofCanvas.height = 256;
+  const rfCtx = roofCanvas.getContext('2d')!;
+  rfCtx.fillStyle = '#b45a3d';
+  rfCtx.fillRect(0, 0, 256, 256);
+  const roofRng = mulberry32(3191);
+  for (let ty = 0; ty < 16; ty++) {
+    for (let tx = 0; tx < 16; tx++) {
+      const shade = Math.round((roofRng() - 0.5) * 30);
+      rfCtx.fillStyle = `rgb(${182 + shade}, ${92 + Math.round(shade * 0.65)}, ${62 + Math.round(shade * 0.5)})`;
+      rfCtx.fillRect(tx * 16 + 1, ty * 16 + 1, 14, 14);
+      rfCtx.fillStyle = 'rgba(42, 16, 8, 0.25)';
+      rfCtx.fillRect(tx * 16, ty * 16, 16, 2);
+    }
+  }
+  const terracottaRoofTex = new THREE.CanvasTexture(roofCanvas);
+  terracottaRoofTex.colorSpace = THREE.SRGBColorSpace;
+  terracottaRoofTex.wrapS = terracottaRoofTex.wrapT = THREE.RepeatWrapping;
+  terracottaRoofTex.repeat.set(2, 2);
+  terracottaRoofTex.anisotropy = maxAnisotropy;
+
+  // 6d. Neutral-bright rock/limestone/earth detail overlay map (multiplied against terrain vertex colors)
+  const terCanvas = document.createElement('canvas');
+  terCanvas.width = 256;
+  terCanvas.height = 256;
+  const trCtx = terCanvas.getContext('2d')!;
+  trCtx.fillStyle = '#eae6dc';
+  trCtx.fillRect(0, 0, 256, 256);
+  const terRng = mulberry32(5507);
+  for (let i = 0; i < 650; i++) {
+    const x = terRng() * 256;
+    const y = terRng() * 256;
+    const w = 3 + terRng() * 14;
+    const h = 2 + terRng() * 9;
+    trCtx.fillStyle = terRng() > 0.45 ? 'rgba(255,255,255,0.14)' : 'rgba(130,122,108,0.16)';
+    trCtx.fillRect(x, y, w, h);
+  }
+  const coastTerrainTex = new THREE.CanvasTexture(terCanvas);
+  coastTerrainTex.colorSpace = THREE.SRGBColorSpace;
+  coastTerrainTex.wrapS = coastTerrainTex.wrapT = THREE.RepeatWrapping;
+  coastTerrainTex.repeat.set(16, 16);
+  coastTerrainTex.anisotropy = maxAnisotropy;
+
   // 7. Live 3D Cabin Instrument Canvases (M4)
   const plotterCanvas = document.createElement('canvas');
   plotterCanvas.width = 320;
@@ -533,9 +634,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     helmCtx.fillText(instruments.sailing.autopilotMode.toUpperCase(), 370, 21);
     helmCtx.textAlign = 'left';
     if (instruments.sailing.instrumentsPowered) {
-      const wx = 83;
-      const wy = 133;
-      const wr = 66;
+      const wx = 86;
+      const wy = 132;
+      const wr = 68;
+      const trueAngleDeg = (instruments.environment.wind.angleTrueWater.value * 180) / Math.PI;
       helmCtx.fillStyle = '#0c1d2b';
       helmCtx.beginPath();
       helmCtx.arc(wx, wy, wr, 0, Math.PI * 2);
@@ -543,60 +645,127 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       helmCtx.strokeStyle = '#657c8a';
       helmCtx.lineWidth = 2;
       helmCtx.stroke();
-      helmCtx.fillStyle = 'rgba(248,113,113,.2)';
+
+      // Port (Red, left) & Starboard (Green, right) marine wind angle arcs around BOW (top = 0 deg)
+      helmCtx.lineWidth = 5;
+      helmCtx.strokeStyle = 'rgba(239, 68, 68, 0.72)';
+      helmCtx.beginPath();
+      helmCtx.arc(wx, wy, wr - 4, Math.PI * 0.5, Math.PI * 1.5);
+      helmCtx.stroke();
+      helmCtx.strokeStyle = 'rgba(34, 197, 94, 0.72)';
+      helmCtx.beginPath();
+      helmCtx.arc(wx, wy, wr - 4, -Math.PI * 0.5, Math.PI * 0.5);
+      helmCtx.stroke();
+
+      // No-Go cone centered on BOW (12 o'clock)
+      helmCtx.fillStyle = 'rgba(248, 113, 113, 0.24)';
       helmCtx.beginPath();
       helmCtx.moveTo(wx, wy);
-      helmCtx.arc(wx, wy, wr - 8, -Math.PI / 2 - (instruments.sailing.noGoAngleDeg * Math.PI) / 180,
-        -Math.PI / 2 + (instruments.sailing.noGoAngleDeg * Math.PI) / 180);
+      helmCtx.arc(
+        wx,
+        wy,
+        wr - 8,
+        -Math.PI / 2 - (instruments.sailing.noGoAngleDeg * Math.PI) / 180,
+        -Math.PI / 2 + (instruments.sailing.noGoAngleDeg * Math.PI) / 180,
+      );
       helmCtx.closePath();
       helmCtx.fill();
+
+      // Close-hauled upwind targets on Port & Starboard off BOW (0 deg)
+      const tgtRad = (instruments.sailing.targetUpwindAngleDeg * Math.PI) / 180;
+      helmCtx.fillStyle = '#a78bfa';
+      for (const sgn of [-1, 1]) {
+        const ta = sgn * tgtRad - Math.PI / 2;
+        helmCtx.beginPath();
+        helmCtx.arc(wx + Math.cos(ta) * (wr - 12), wy + Math.sin(ta) * (wr - 12), 3, 0, Math.PI * 2);
+        helmCtx.fill();
+      }
+
       for (let d = 0; d < 360; d += 30) {
         const a = (d * Math.PI) / 180 - Math.PI / 2;
-        const inner = wr - (d % 90 === 0 ? 18 : 10);
-        helmCtx.strokeStyle = '#cbd5e1';
+        const inner = wr - (d % 90 === 0 ? 17 : 11);
+        helmCtx.strokeStyle = d === 0 ? '#f8fafc' : '#cbd5e1';
+        helmCtx.lineWidth = d % 90 === 0 ? 2 : 1;
         helmCtx.beginPath();
         helmCtx.moveTo(wx + Math.cos(a) * inner, wy + Math.sin(a) * inner);
-        helmCtx.lineTo(wx + Math.cos(a) * (wr - 4), wy + Math.sin(a) * (wr - 4));
+        helmCtx.lineTo(wx + Math.cos(a) * (wr - 7), wy + Math.sin(a) * (wr - 7));
         helmCtx.stroke();
       }
-      const awa = instruments.sailing.apparentWindAngleDeg * Math.PI / 180 - Math.PI / 2;
-      helmCtx.strokeStyle = '#fbbf24';
-      helmCtx.lineWidth = 4;
+
+      // True Wind ("T") dashed Cyan ray & outer chevron
+      const twa = (trueAngleDeg * Math.PI) / 180 - Math.PI / 2;
+      helmCtx.strokeStyle = '#38bdf8';
+      helmCtx.setLineDash([4, 3]);
+      helmCtx.lineWidth = 2;
       helmCtx.beginPath();
       helmCtx.moveTo(wx, wy);
-      helmCtx.lineTo(wx + Math.cos(awa) * (wr - 20), wy + Math.sin(awa) * (wr - 20));
+      helmCtx.lineTo(wx + Math.cos(twa) * (wr - 18), wy + Math.sin(twa) * (wr - 18));
       helmCtx.stroke();
-      helmCtx.fillStyle = '#f8fafc';
+      helmCtx.setLineDash([]);
+      helmCtx.fillStyle = '#38bdf8';
+      helmCtx.font = 'bold 10px monospace';
+      helmCtx.textAlign = 'center';
+      helmCtx.textBaseline = 'middle';
+      helmCtx.fillText('T', wx + Math.cos(twa) * (wr - 13), wy + Math.sin(twa) * (wr - 13));
+
+      // Apparent Wind ("A") solid Amber pointer & marker
+      const awa = (instruments.sailing.apparentWindAngleDeg * Math.PI) / 180 - Math.PI / 2;
+      helmCtx.strokeStyle = '#fbbf24';
+      helmCtx.lineWidth = 3;
       helmCtx.beginPath();
-      helmCtx.moveTo(wx, wy - 9);
-      helmCtx.lineTo(wx - 6, wy + 6);
-      helmCtx.lineTo(wx + 6, wy + 6);
+      helmCtx.moveTo(wx, wy);
+      helmCtx.lineTo(wx + Math.cos(awa) * (wr - 16), wy + Math.sin(awa) * (wr - 16));
+      helmCtx.stroke();
+      helmCtx.fillStyle = '#fbbf24';
+      helmCtx.beginPath();
+      helmCtx.arc(wx + Math.cos(awa) * (wr - 16), wy + Math.sin(awa) * (wr - 16), 7, 0, Math.PI * 2);
+      helmCtx.fill();
+      helmCtx.fillStyle = '#06121d';
+      helmCtx.fillText('A', wx + Math.cos(awa) * (wr - 16), wy + Math.sin(awa) * (wr - 16) + 0.5);
+
+      // Boat-Forward-Facing top-down hull silhouette (Bow UP) + live boom line
+      helmCtx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+      helmCtx.beginPath();
+      helmCtx.moveTo(wx, wy - 20);
+      helmCtx.quadraticCurveTo(wx + 9, wy - 5, wx + 6.5, wy + 16);
+      helmCtx.lineTo(wx - 6.5, wy + 16);
+      helmCtx.quadraticCurveTo(wx - 9, wy - 5, wx, wy - 20);
       helmCtx.closePath();
       helmCtx.fill();
+      const boomAng = Math.PI / 2 + (instruments.sailing.boomSide || 1) * (0.12 + (instruments.sailing.mainsheetPct / 100) * 1.15);
+      helmCtx.strokeStyle = '#f59e0b';
+      helmCtx.lineWidth = 2.5;
+      helmCtx.beginPath();
+      helmCtx.moveTo(wx, wy - 3);
+      helmCtx.lineTo(wx + Math.cos(boomAng) * 18, wy - 3 + Math.sin(boomAng) * 18);
+      helmCtx.stroke();
+      helmCtx.textAlign = 'left';
+      helmCtx.textBaseline = 'alphabetic';
 
       const readout = (label: string, value: string, x: number, y: number, color = '#f8fafc') => {
         helmCtx.fillStyle = '#91a5b2';
         helmCtx.font = '11px monospace';
         helmCtx.fillText(label, x, y);
         helmCtx.fillStyle = color;
-        helmCtx.font = 'bold 20px monospace';
-        helmCtx.fillText(value, x, y + 24);
+        helmCtx.font = 'bold 19px monospace';
+        helmCtx.fillText(value, x, y + 23);
       };
-      readout('APP WIND', `${Math.round(instruments.sailing.apparentWindAngleDeg)}°`, 174, 60, '#fbbf24');
-      readout('BOAT SPEED', `${instruments.navigation.speedThroughWater.value.toFixed(1)} kt`, 174, 103, '#7dd3fc');
-      readout('DEPTH', `${instruments.route.depthM.toFixed(1)} m`, 174, 146, instruments.route.depthM < 6 ? '#fb7185' : '#f8fafc');
-      readout('HEADING', `${String(Math.round(instruments.sailing.headingDeg) % 360).padStart(3, '0')}°`, 174, 189, '#34d399');
-      helmCtx.fillStyle = '#9fb2bf';
+      readout('APP WIND', `${formatRelativeWindAngle(instruments.sailing.apparentWindAngleDeg)}`, 174, 58, '#fbbf24');
+      readout('BOAT SPEED', `${instruments.navigation.speedThroughWater.value.toFixed(1)} kt`, 174, 101, '#7dd3fc');
+      readout('DEPTH', `${instruments.route.depthM.toFixed(1)} m`, 174, 144, instruments.route.depthM < 6 ? '#fb7185' : '#f8fafc');
+      readout('HEADING', `${String(Math.round(instruments.sailing.headingDeg) % 360).padStart(3, '0')}°`, 174, 187, '#34d399');
+      helmCtx.fillStyle = '#38bdf8';
       helmCtx.font = '11px monospace';
       helmCtx.fillText(
-        `TWS ${instruments.sailing.trueWindSpeedKts.toFixed(1)}  TWA ${Math.round(instruments.environment.wind.angleTrueWater.value * 180 / Math.PI)}° / ${Math.round(instruments.sailing.targetUpwindAngleDeg)}°`,
-        16,
-        235,
+        `TWA ${formatRelativeWindAngle(trueAngleDeg)}  TWS ${instruments.sailing.trueWindSpeedKts.toFixed(1)}kt  TGT ±${Math.round(instruments.sailing.targetUpwindAngleDeg)}°`,
+        14,
+        233,
       );
+      helmCtx.fillStyle = '#9fb2bf';
       helmCtx.fillText(
-        `VMG ${instruments.navigation.velocityMadeGoodToWaypoint.value.toFixed(1)} kt  CTS ${String(Math.round(instruments.route.bearingToWaypointDeg) % 360).padStart(3, '0')}°`,
-        16,
-        251,
+        `VMG ${instruments.navigation.velocityMadeGoodToWaypoint.value.toFixed(1)}kt  CTS ${String(Math.round(instruments.route.bearingToWaypointDeg) % 360).padStart(3, '0')}°`,
+        14,
+        249,
       );
     } else {
       helmCtx.fillStyle = '#64748b';
@@ -829,6 +998,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     wakeRadial,
     oceanNormalTex,
     oceanFoamTex,
+    stoneQuayTex,
+    stoneQuayBump,
+    terracottaRoofTex,
+    coastTerrainTex,
     chartPlotterTex,
     barometerTex,
     ammeterTex,
@@ -847,6 +1020,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       wakeRadial.dispose();
       oceanNormalTex.dispose();
       oceanFoamTex.dispose();
+      stoneQuayTex.dispose();
+      stoneQuayBump.dispose();
+      terracottaRoofTex.dispose();
+      coastTerrainTex.dispose();
       chartPlotterTex.dispose();
       barometerTex.dispose();
       ammeterTex.dispose();

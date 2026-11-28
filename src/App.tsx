@@ -23,14 +23,16 @@ import {
   switchOrPurchaseBoat,
   updateVesselCfg,
 } from './sim/physics';
+import type { OceanFrameStats, OceanQualityPreference } from './sim/oceanConfig';
 import { getRealismProfile } from './sim/realism';
-import { BOAT_SPECS } from './sim/boats';
+import { BOAT_SPECS, EXTERIOR_MODELS } from './sim/boats';
 import type { InteractiveAction } from './three/boatBuilder';
 import { SailingSceneController } from './three/oceanScene';
 import type {
   AutopilotMode,
   BoatId,
   CameraViewMode,
+  ExteriorModelId,
   GameScreenState,
   ReefLevel,
   SimulationState,
@@ -39,23 +41,64 @@ import type {
 
 const STORAGE_KEY = 'meridian_passage_save_v2';
 const LEGACY_STORAGE_KEY = 'meridian_passage_save_v1';
+const OCEAN_PREF_KEY = 'meridian_ocean_quality_v1';
+
+function loadInitialOceanPref(): OceanQualityPreference {
+  try {
+    const raw = localStorage.getItem(OCEAN_PREF_KEY);
+    if (raw === 'auto' || raw === 'standard' || raw === 'ultra') return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'auto';
+}
 
 function loadInitialState(): SimulationState {
+  let state: SimulationState | null = null;
   try {
     const rawV2 = localStorage.getItem(STORAGE_KEY);
     if (rawV2) {
-      return migrateSaveState(JSON.parse(rawV2));
-    }
-    const rawV1 = localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (rawV1) {
-      const migrated = migrateSaveState(JSON.parse(rawV1));
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
-      return migrated;
+      state = migrateSaveState(JSON.parse(rawV2));
+    } else {
+      const rawV1 = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (rawV1) {
+        const migrated = migrateSaveState(JSON.parse(rawV1));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+        state = migrated;
+      }
     }
   } catch {
     // Ignore corrupt local storage
   }
-  return createInitialSimulationState('elan-19');
+  if (!state) {
+    state = createInitialSimulationState('elan-19');
+  }
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const boatParam = params.get('boat') as BoatId | null;
+    if (boatParam && boatParam in BOAT_SPECS) {
+      state = createInitialSimulationState(boatParam);
+    }
+    const modelParam = params.get('model') as ExteriorModelId | null;
+    if (modelParam && modelParam in EXTERIOR_MODELS) {
+      state = { ...state, exteriorModelId: modelParam };
+    }
+    const windParam = params.get('wind');
+    if (windParam !== null && !Number.isNaN(Number(windParam))) {
+      const kts = Math.max(0, Math.min(45, Number(windParam)));
+      const waveHeightM = kts <= 1 ? 0.1 : Math.min(4.2, Math.max(0.25, kts * 0.08));
+      state = {
+        ...state,
+        heelDeg: kts <= 1 ? 0 : state.heelDeg,
+        weather: {
+          ...state.weather,
+          trueWindSpeedKts: kts,
+          waveHeightM,
+        },
+      };
+    }
+  }
+  return state;
 }
 
 export default function App() {
@@ -81,8 +124,21 @@ export default function App() {
   const [hoverTooltip, setHoverTooltip] = useState<{ label: string; x: number; y: number } | null>(
     null,
   );
+  const [oceanPreference, setOceanPreference] = useState<OceanQualityPreference>(() => loadInitialOceanPref());
+  const [showFrameTime, setShowFrameTime] = useState<boolean>(true);
+  const [oceanStats, setOceanStats] = useState<OceanFrameStats>({
+    avgFrameMs: 16.7,
+    fps: 60,
+    activeTier: 'standard',
+    preference: 'auto',
+    benchmarkComplete: false,
+    benchmarkSampleCount: 0,
+    webgl2UltraSupported: true,
+  });
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const sceneControllerRef = useRef<SailingSceneController | null>(null);
+  const initialOceanPrefRef = useRef<OceanQualityPreference>(oceanPreference);
   const simRef = useRef<SimulationState>(sim);
   const physAccumRef = useRef<number>(0);
   const screenRef = useRef<GameScreenState>(screenState);
@@ -303,6 +359,7 @@ export default function App() {
       getState: () => simRef.current,
       getScreenState: () => screenRef.current,
       getCameraMode: () => cameraModeRef.current,
+      initialOceanPreference: initialOceanPrefRef.current,
       onInteract3D: (action) => handleInteract3DRef.current(action),
       onHover3D: (label, x, y) => {
         setHoverTooltip((prev) => {
@@ -310,6 +367,9 @@ export default function App() {
           if (!label) return null;
           return { label, x, y };
         });
+      },
+      onOceanStats: (stats) => {
+        setOceanStats(stats);
       },
       onTickSimulation: (dt) => {
         const keys = keysPressedRef.current;
@@ -345,8 +405,12 @@ export default function App() {
         }
       },
     });
+    sceneControllerRef.current = controller;
+    (window as unknown as { __meridianScene?: SailingSceneController }).__meridianScene = controller;
 
     return () => {
+      sceneControllerRef.current = null;
+      delete (window as unknown as { __meridianScene?: SailingSceneController }).__meridianScene;
       controller.dispose();
       audio.dispose();
     };
@@ -468,11 +532,18 @@ export default function App() {
       {screenState === 'title' && (
         <TitleScreen
           selectedBoat={sim.boatId}
+          selectedExterior={sim.exteriorModelId}
           onSelectBoat={(boat: BoatId) => {
             const fresh = createInitialSimulationState(boat);
             commitSim({
               ...fresh,
               inventory: simRef.current.inventory,
+            });
+          }}
+          onSelectExterior={(modelId: ExteriorModelId) => {
+            commitSim({
+              ...simRef.current,
+              exteriorModelId: modelId,
             });
           }}
           onStart={handleStart}
@@ -488,6 +559,26 @@ export default function App() {
           dockCollapsed={dockCollapsed}
           touchPadEnabled={touchPadEnabled}
           hoverTooltip={hoverTooltip}
+          oceanStats={oceanStats}
+          oceanPreference={oceanPreference}
+          showFrameTime={showFrameTime}
+          onSetOceanPreference={(pref) => {
+            setOceanPreference(pref);
+            try {
+              localStorage.setItem(OCEAN_PREF_KEY, pref);
+            } catch {
+              // Ignore storage errors
+            }
+            sceneControllerRef.current?.setOceanPreference(pref);
+          }}
+          onSetExteriorModel={(modelId) => {
+            commitSim({
+              ...simRef.current,
+              exteriorModelId: modelId,
+              lastLogEntry: `Exterior hull model set to ${EXTERIOR_MODELS[modelId].label}.`,
+            });
+          }}
+          onToggleShowFrameTime={() => setShowFrameTime((v) => !v)}
           onToggleDock={() => setDockCollapsed((v) => !v)}
           onToggleTouchPad={() => setTouchPadEnabled((v) => !v)}
           onSetCameraMode={(m) => setCameraMode(m)}

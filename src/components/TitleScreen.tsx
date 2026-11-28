@@ -1,16 +1,20 @@
-import type { BoatId } from '../types/sailing';
-import { BOAT_SPECS } from '../sim/boats';
+import type { BoatId, ExteriorModelId } from '../types/sailing';
+import { BOAT_SPECS, EXTERIOR_MODEL_ORDER, EXTERIOR_MODELS } from '../sim/boats';
 
 interface TitleScreenProps {
   selectedBoat: BoatId;
+  selectedExterior: ExteriorModelId;
   onSelectBoat: (boat: BoatId) => void;
+  onSelectExterior: (modelId: ExteriorModelId) => void;
   onStart: () => void;
   onOpenWorldChart: () => void;
 }
 
 export function TitleScreen({
   selectedBoat,
+  selectedExterior,
   onSelectBoat,
+  onSelectExterior,
   onStart,
   onOpenWorldChart,
 }: TitleScreenProps) {
@@ -52,7 +56,7 @@ export function TitleScreen({
         </p>
 
         {/* Starting Vessel Selector (5 Vessel Classes) */}
-        <div className="mb-5">
+        <div className="mb-4">
           <div className="text-xs font-medium text-slate-400 mb-2">Starting Vessel Class (5 Hulls)</div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {(
@@ -80,6 +84,34 @@ export function TitleScreen({
             })}
           </div>
           <p className="mt-2 text-xs text-slate-400 leading-snug">{spec.description}</p>
+        </div>
+
+        {/* 3D Hull Exterior Selector (All 4 GLB options) */}
+        <div className="mb-5">
+          <div className="text-xs font-medium text-slate-400 mb-1.5">3D Hull Model (4 Options)</div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {EXTERIOR_MODEL_ORDER.map((mId) => {
+              const m = EXTERIOR_MODELS[mId];
+              const active = selectedExterior === mId;
+              return (
+                <button
+                  key={mId}
+                  type="button"
+                  onClick={() => onSelectExterior(mId)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-sky-500/20 border-sky-400 text-slate-50'
+                      : 'bg-slate-900/60 border-slate-700/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold truncate">{m.shortLabel}</div>
+                  <div className="text-[10px] text-slate-400 truncate">
+                    {m.author} · {m.fileSizeMb.toFixed(1)} MB
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">

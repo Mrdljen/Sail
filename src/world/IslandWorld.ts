@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createIalaBuoy, placeCoastalAsset } from '../three/coastalAssets';
 import {
   generateIsland,
   generatePort,
@@ -7,6 +8,13 @@ import {
   type PortLayout,
 } from './generators';
 export { archetypeForHub, portRegionForHub } from './generators';
+
+export interface CoastalTextures {
+  stoneQuayTex: THREE.Texture;
+  stoneQuayBump: THREE.Texture;
+  terracottaRoofTex: THREE.Texture;
+  coastTerrainTex: THREE.Texture;
+}
 
 interface IslandWorldResult {
   id: number;
@@ -30,6 +38,7 @@ export function createIslandGroup(
   archetype: IslandArchetype,
   isSoftwareGl: boolean,
   rotatePortSide = false,
+  textures?: CoastalTextures,
 ): { group: THREE.Group; updateLod: (camera: THREE.Vector3) => void; dispose: () => void } {
   const seed = `${hubId}:${region}`;
   const group = new THREE.Group();
@@ -46,6 +55,7 @@ export function createIslandGroup(
   const disposables: Array<{ dispose: () => void }> = [];
   const terrainMaterial = new THREE.MeshStandardMaterial({
     color: 0xffffff,
+    map: textures?.coastTerrainTex ?? null,
     vertexColors: true,
     roughness: 0.94,
     metalness: 0.01,
@@ -68,6 +78,13 @@ export function createIslandGroup(
     const geometry = rememberGeometry(new THREE.BufferGeometry());
     geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
     geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+    const vertCount = data.positions.length / 3;
+    const uvs = new Float32Array(vertCount * 2);
+    for (let i = 0; i < vertCount; i += 1) {
+      uvs[i * 2] = data.positions[i * 3] / 36;
+      uvs[i * 2 + 1] = data.positions[i * 3 + 2] / 36;
+    }
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
     geometry.computeVertexNormals();
     geometry.computeBoundingSphere();
@@ -165,14 +182,30 @@ export function createIslandGroup(
 
   const addPort = (terrain: IslandTerrainData, layout: PortLayout): void => {
     const origin = new THREE.Group();
-    origin.position.set(terrain.portCoastX, 0, 0);
+    origin.position.set(terrain.portCoastX - 28, 0, 0);
     portGroup.position.set(0, 0, 0);
     portGroup.add(origin);
 
-    const stoneMaterial = new THREE.MeshStandardMaterial({ color: layout.stoneColor, roughness: 0.88 });
+    const stoneTint = textures?.stoneQuayTex
+      ? new THREE.Color(layout.stoneColor).lerp(new THREE.Color(0xffffff), 0.58)
+      : layout.stoneColor;
+    const roofTint = textures?.terracottaRoofTex
+      ? new THREE.Color(layout.roofColor).lerp(new THREE.Color(0xffffff), 0.52)
+      : layout.roofColor;
+    const stoneMaterial = new THREE.MeshStandardMaterial({
+      color: stoneTint,
+      map: textures?.stoneQuayTex ?? null,
+      bumpMap: textures?.stoneQuayBump ?? null,
+      bumpScale: 0.06,
+      roughness: 0.88,
+    });
     const wallMaterial = new THREE.MeshStandardMaterial({ color: layout.wallColor, roughness: 0.83 });
     const trimMaterial = new THREE.MeshStandardMaterial({ color: layout.trimColor, roughness: 0.78 });
-    const roofMaterial = new THREE.MeshStandardMaterial({ color: layout.roofColor, roughness: 0.86 });
+    const roofMaterial = new THREE.MeshStandardMaterial({
+      color: roofTint,
+      map: textures?.terracottaRoofTex ?? null,
+      roughness: 0.86,
+    });
     const boatMaterial = new THREE.MeshStandardMaterial({ color: 0x233b48, roughness: 0.56, metalness: 0.1 });
     const sailMaterial = new THREE.MeshStandardMaterial({ color: 0xf2eee2, roughness: 0.84, side: THREE.DoubleSide });
     disposables.push(stoneMaterial, wallMaterial, trimMaterial, roofMaterial, boatMaterial, sailMaterial);
@@ -251,25 +284,132 @@ export function createIslandGroup(
     towerRoof.position.set(tower.position.x, towerHeight + 1.65, tower.position.z);
     origin.add(towerRoof);
 
-    // Small moored sailboats use the project's own procedural geometry rather than new model assets.
+    // Small moored sailboats sit inside the sheltered harbor basin clear of the outer channel.
     const hullGeometry = rememberGeometry(new THREE.BoxGeometry(8.5, 1.15, 2.7));
     const mastGeometry = rememberGeometry(new THREE.CylinderGeometry(0.09, 0.12, 9.5, 6));
     const sailGeometry = rememberGeometry(new THREE.PlaneGeometry(4.3, 6.1));
     for (let i = 0; i < layout.boatCount; i++) {
       const boat = new THREE.Group();
       const z = (i - (layout.boatCount - 1) / 2) * 7.2;
+      const mooredX = layout.pierLengthM - 16 + (i % 2) * 8;
       const hull = new THREE.Mesh(hullGeometry, boatMaterial);
-      hull.position.set(layout.pierLengthM + 18 + (i % 2) * 10, 0.3, z);
+      hull.position.set(mooredX, 0.3, z);
       boat.add(hull);
       const mast = new THREE.Mesh(mastGeometry, trimMaterial);
-      mast.position.set(layout.pierLengthM + 17 + (i % 2) * 10, 5.2, z);
+      mast.position.set(mooredX - 1, 5.2, z);
       boat.add(mast);
       const sail = new THREE.Mesh(sailGeometry, sailMaterial);
-      sail.position.set(layout.pierLengthM + 17 + (i % 2) * 10, 5.1, z + 1.8);
+      sail.position.set(mooredX - 1, 5.1, z + 1.8);
       boat.add(sail);
       boat.rotation.y = (i % 2 === 0 ? 1 : -1) * 0.12;
       origin.add(boat);
     }
+
+    // CC0 Kenney harbor props & coastal landmarks inside the port footprint (well clear of >= 50m offshore spawn)
+    const isDisposed = () => disposed;
+    const propTreeId = archetype === 'tropical' || archetype === 'atoll'
+      ? 'palm-tree'
+      : archetype === 'volcanic'
+        ? 'pine-tree'
+        : 'oak-tree';
+    placeCoastalAsset(origin, 'lighthouse-tower', {
+      x: layout.breakwaterLengthM * 0.86,
+      y: 2.9,
+      z: -layout.quayWidthM * 1.5,
+      targetHeightM: Math.max(10, layout.lighthouseHeightM * 0.65),
+      rotY: 0,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, 'wooden-dock', {
+      x: layout.pierLengthM + 2,
+      y: 0.25,
+      z: layout.quayWidthM * 0.85,
+      targetHeightM: 2.2,
+      rotY: Math.PI * 0.5,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, 'harbor-roof', {
+      x: layout.pierLengthM - 10,
+      y: 2.1,
+      z: -layout.quayWidthM * 1.1,
+      targetHeightM: 5.2,
+      rotY: 0,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, 'rowboat', {
+      x: layout.pierLengthM - 12,
+      y: 0.1,
+      z: -layout.quayWidthM * 0.9,
+      targetHeightM: 1.5,
+      rotY: 0.45,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, 'lantern', {
+      x: layout.pierLengthM - 3,
+      y: 1.8,
+      z: layout.quayWidthM * 0.42,
+      targetHeightM: 3.4,
+      rotY: 0,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, 'barrel', {
+      x: layout.pierLengthM - 7,
+      y: 2.15,
+      z: -4.2,
+      targetHeightM: 1.4,
+      rotY: 0.4,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, 'crate', {
+      x: layout.pierLengthM - 5.5,
+      y: 2.15,
+      z: -2.4,
+      targetHeightM: 1.3,
+      rotY: -0.25,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, propTreeId, {
+      x: -4,
+      y: 1.6,
+      z: layout.quayLengthM * 0.58,
+      targetHeightM: 9.2,
+      rotY: 0.9,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, propTreeId, {
+      x: -8,
+      y: 1.9,
+      z: -layout.quayLengthM * 0.56,
+      targetHeightM: 8.4,
+      rotY: 2.1,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(origin, 'coastal-rocks', {
+      x: 4,
+      y: 0.1,
+      z: layout.quayWidthM * 2.15,
+      targetHeightM: 3.2,
+      rotY: 0.7,
+      isSoftwareGl,
+      isDisposed,
+    });
+
+    // IALA Region A lateral buoys framing the harbor channel mouth (~66 m clear of boat spawn)
+    const channelX = layout.breakwaterLengthM + 14;
+    const portBuoy = createIalaBuoy('port', isSoftwareGl, disposables);
+    portBuoy.position.set(channelX, 0, -20);
+    const stbdBuoy = createIalaBuoy('starboard', isSoftwareGl, disposables);
+    stbdBuoy.position.set(channelX, 0, 20);
+    origin.add(portBuoy, stbdBuoy);
   };
 
   const install = (result: IslandWorldResult): void => {

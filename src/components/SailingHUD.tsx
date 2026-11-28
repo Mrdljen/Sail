@@ -8,6 +8,7 @@ import {
   Map,
   Pause,
   Radio,
+  Settings,
   Sun,
   Tablet,
   Volume2,
@@ -19,13 +20,15 @@ import {
 import type {
   AutopilotMode,
   CameraViewMode,
+  ExteriorModelId,
   ReefLevel,
   SimulationState,
 } from '../types/sailing';
-import { BOAT_SPECS } from '../sim/boats';
+import type { OceanFrameStats, OceanQualityPreference } from '../sim/oceanConfig';
+import { BOAT_SPECS, EXTERIOR_MODEL_ORDER, EXTERIOR_MODELS } from '../sim/boats';
 import { buildNmeaSentences } from '../sim/nmea';
 import { getOptimalSheetPct, getRealismProfile } from '../sim/physics';
-import { toMarineInstrumentData } from '../sim/instrumentData';
+import { formatRelativeWindAngle, toMarineInstrumentData } from '../sim/instrumentData';
 import { SailingInstrumentPanel } from './SailingInstrumentPanel';
 import { SailingLessonCard } from './SailingLessonCard';
 
@@ -38,6 +41,12 @@ interface SailingHUDProps {
   dockCollapsed: boolean;
   touchPadEnabled: boolean;
   hoverTooltip: { label: string; x: number; y: number } | null;
+  oceanStats: OceanFrameStats;
+  oceanPreference: OceanQualityPreference;
+  showFrameTime: boolean;
+  onSetOceanPreference: (pref: OceanQualityPreference) => void;
+  onSetExteriorModel: (modelId: ExteriorModelId) => void;
+  onToggleShowFrameTime: () => void;
   onToggleDock: () => void;
   onToggleTouchPad: () => void;
   onSetCameraMode: (mode: CameraViewMode) => void;
@@ -70,6 +79,12 @@ export function SailingHUD({
   dockCollapsed,
   touchPadEnabled,
   hoverTooltip,
+  oceanStats,
+  oceanPreference,
+  showFrameTime,
+  onSetOceanPreference,
+  onSetExteriorModel,
+  onToggleShowFrameTime,
   onToggleDock,
   onToggleTouchPad,
   onSetCameraMode,
@@ -95,6 +110,10 @@ export function SailingHUD({
   onCompletePassage,
 }: SailingHUDProps) {
   const [activeTab, setActiveTab] = useState<DockTab>('helm');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [instrumentsCollapsed, setInstrumentsCollapsed] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth < 900,
+  );
   const spec = BOAT_SPECS[sim.boatId];
   const instrumentData = toMarineInstrumentData(sim, spec.noGoAngleDeg);
   const distRemaining = Math.max(0, Math.round(sim.passage.totalDistanceNm - sim.passage.xNm));
@@ -103,11 +122,12 @@ export function SailingHUD({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 md:p-4">
-      {/* Top Row: Compact Telemetry Strip (Left) + Utility Controls (Right) */}
-      <div className="flex flex-wrap xl:flex-nowrap items-start justify-between gap-2.5">
-        {/* Top-Left Instrument Readout */}
-        <div className="pointer-events-auto bg-slate-950/90 border border-slate-700/70 rounded-xl px-3.5 py-2 shadow-xl max-w-2xl">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      <div className="flex flex-col gap-2 w-full">
+        {/* Top Row: Compact Telemetry Strip (Left) + Utility Controls (Right) */}
+        <div className="flex flex-wrap xl:flex-nowrap items-start justify-between gap-2">
+          {/* Top-Left Instrument Readout */}
+          <div className="pointer-events-auto bg-slate-950/90 border border-slate-700/70 rounded-xl px-3 py-1.5 shadow-xl max-w-[610px] shrink">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <div>
               <div className="text-[10px] uppercase tracking-wider text-slate-400">Vessel</div>
               <div className="text-xs font-semibold text-slate-100 whitespace-nowrap">{spec.name}</div>
@@ -130,7 +150,7 @@ export function SailingHUD({
               <div className="text-[10px] uppercase tracking-wider text-slate-400">Wind (AWA / TWS)</div>
               <div className="font-mono-tabular text-sm font-medium text-sky-300">
                 {sim.electrical.instruments
-                  ? `${Math.round(sim.apparentWindAngleDeg)}° · ${Math.round(sim.weather.trueWindSpeedKts)} kt`
+                  ? `${formatRelativeWindAngle(sim.apparentWindAngleDeg)} · ${Math.round(sim.weather.trueWindSpeedKts)} kt`
                   : '--'}
               </div>
             </div>
@@ -169,11 +189,38 @@ export function SailingHUD({
               {sim.alertMessage}
             </div>
           )}
+
+          {showFrameTime && (
+            <div
+              data-testid="frame-time-readout"
+              className="mt-1.5 pt-1 border-t border-slate-800/80 flex items-center justify-between gap-3 text-[11px] font-mono-tabular text-slate-300"
+            >
+              <span>
+                Frame{' '}
+                <strong className="text-slate-100">{oceanStats.avgFrameMs.toFixed(1)} ms</strong> ·{' '}
+                <strong className={oceanStats.fps >= 45 ? 'text-emerald-400' : 'text-amber-300'}>
+                  {oceanStats.fps} fps
+                </strong>
+              </span>
+              <span className="text-sky-300">
+                Ocean: {oceanStats.activeTier === 'ultra' ? 'Ultra Water (WebGL2)' : 'Standard'}{' '}
+                <span className="text-slate-400">
+                  (
+                  {oceanPreference === 'auto'
+                    ? oceanStats.benchmarkComplete
+                      ? 'Auto'
+                      : 'Testing…'
+                    : 'Manual'}
+                  )
+                </span>
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Top-Right Camera & Utility Actions */}
-        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
-          <div className="flex items-center bg-slate-950/90 border border-slate-700/70 rounded-lg p-1 gap-1">
+        <div className="pointer-events-auto relative flex flex-wrap xl:flex-nowrap items-center justify-end gap-1.5 shrink-0">
+          <div className="flex items-center bg-slate-950/90 border border-slate-700/70 rounded-lg p-1 gap-0.5">
             {(
               [
                 { id: 'third-person', label: '3rd Person' },
@@ -185,7 +232,7 @@ export function SailingHUD({
                 key={cam.id}
                 type="button"
                 onClick={() => onSetCameraMode(cam.id)}
-                className={`min-h-[38px] lg:min-h-[40px] px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-[38px] lg:min-h-[40px] px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   cameraMode === cam.id
                     ? 'bg-amber-500 text-slate-950 font-semibold'
                     : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -200,18 +247,18 @@ export function SailingHUD({
           <button
             type="button"
             onClick={onOpenWorldChart}
-            className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700/70 text-xs font-medium text-slate-100 whitespace-nowrap cursor-pointer"
+            className="min-h-[42px] px-2.5 py-1.5 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700/70 text-xs font-medium text-slate-100 whitespace-nowrap cursor-pointer"
           >
-            <Map className="w-3.5 h-3.5 inline mr-1.5 text-amber-400" aria-hidden="true" />
+            <Map className="w-3.5 h-3.5 inline mr-1 text-amber-400" aria-hidden="true" />
             World Route
           </button>
 
           <button
             type="button"
             onClick={onOpenChandlery}
-            className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700/70 text-xs font-medium text-slate-100 whitespace-nowrap cursor-pointer"
+            className="min-h-[42px] px-2.5 py-1.5 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700/70 text-xs font-medium text-slate-100 whitespace-nowrap cursor-pointer"
           >
-            <Wrench className="w-3.5 h-3.5 inline mr-1.5 text-amber-400" aria-hidden="true" />
+            <Wrench className="w-3.5 h-3.5 inline mr-1 text-amber-400" aria-hidden="true" />
             Chandlery
           </button>
 
@@ -220,7 +267,7 @@ export function SailingHUD({
             onClick={onToggleTouchPad}
             aria-pressed={touchPadEnabled}
             aria-label={touchPadEnabled ? 'Hide Touch Helm Pad' : 'Show Touch Helm Pad'}
-            className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+            className={`min-h-[42px] px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
               touchPadEnabled
                 ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                 : 'bg-slate-950/90 hover:bg-slate-800 border-slate-700/70 text-slate-300'
@@ -232,9 +279,24 @@ export function SailingHUD({
 
           <button
             type="button"
+            onClick={() => setSettingsOpen((prev) => !prev)}
+            aria-expanded={settingsOpen}
+            aria-label="Ocean & Display Settings"
+            className={`min-h-[42px] min-w-[42px] flex items-center justify-center px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+              settingsOpen
+                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                : 'bg-slate-950/90 hover:bg-slate-800 border-slate-700/70 text-slate-200'
+            }`}
+          >
+            <Settings className="w-4 h-4 mr-1" aria-hidden="true" />
+            <span>Settings</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleMute}
             aria-label={muted ? 'Unmute Audio' : 'Mute Audio'}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700/70 text-slate-200 cursor-pointer"
+            className="min-h-[42px] min-w-[42px] flex items-center justify-center p-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700/70 text-slate-200 cursor-pointer"
           >
             {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
@@ -243,21 +305,137 @@ export function SailingHUD({
             type="button"
             onClick={onPause}
             aria-label="Pause Simulation"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700/70 text-slate-200 cursor-pointer"
+            className="min-h-[42px] min-w-[42px] flex items-center justify-center p-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700/70 text-slate-200 cursor-pointer"
           >
             <Pause className="w-4 h-4" />
           </button>
+
+          {settingsOpen && (
+            <div
+              role="dialog"
+              aria-label="Ocean Quality Settings"
+              className="absolute right-0 top-full mt-2 z-40 w-80 bg-slate-950/95 border border-slate-700/80 rounded-xl p-3.5 shadow-2xl text-xs text-slate-200 space-y-3"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                <span className="font-semibold text-slate-100">Ocean Renderer Tier (WebGL2)</span>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="text-slate-300 hover:text-white hover:bg-slate-800 px-2 py-0.5 rounded cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'standard', label: 'Standard' },
+                    { id: 'ultra', label: 'Ultra Water' },
+                  ] as Array<{ id: OceanQualityPreference; label: string }>
+                ).map((opt) => {
+                  const disabled = opt.id === 'ultra' && !oceanStats.webgl2UltraSupported;
+                  const active = oceanPreference === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onSetOceanPreference(opt.id)}
+                      className={`py-2 px-2 rounded-lg border font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                          : disabled
+                            ? 'bg-slate-900/50 border-slate-800 text-slate-600 cursor-not-allowed'
+                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="text-[11px] text-slate-400 leading-snug bg-slate-900/80 border border-slate-800 rounded-lg p-2">
+                <div>
+                  Active:{' '}
+                  <strong className="text-sky-300">
+                    {oceanStats.activeTier === 'ultra'
+                      ? 'Ultra Water (JONSWAP FFT)'
+                      : 'Standard Spectral Ocean'}
+                  </strong>
+                </div>
+                <div className="mt-0.5">
+                  {!oceanStats.webgl2UltraSupported
+                    ? 'WebGL2 float render targets unavailable on this device.'
+                    : oceanPreference === 'auto'
+                      ? oceanStats.benchmarkComplete
+                        ? `Auto-selected from startup frame-time test (${oceanStats.avgFrameMs.toFixed(1)} ms avg).`
+                        : `Measuring startup frame time (${oceanStats.benchmarkSampleCount}/16)…`
+                      : `Manual override active (${oceanStats.avgFrameMs.toFixed(1)} ms · ${oceanStats.fps} fps).`}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                <div className="text-slate-300 font-semibold">3D Boat Exterior Model (4 Options)</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {EXTERIOR_MODEL_ORDER.map((mId) => {
+                    const m = EXTERIOR_MODELS[mId];
+                    const active = sim.exteriorModelId === mId;
+                    return (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => onSetExteriorModel(mId)}
+                        className={`py-1.5 px-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400 text-slate-50 font-semibold'
+                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        <div className="text-[11px] truncate">{m.shortLabel}</div>
+                        <div className="text-[9px] text-slate-400 truncate">
+                          {m.author} · {m.fileSizeMb.toFixed(1)} MB
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1 border-t border-slate-800">
+                <span className="text-slate-300">On-Screen Frame-Time Readout</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showFrameTime}
+                  onClick={onToggleShowFrameTime}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                    showFrameTime
+                      ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {showFrameTime ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="pointer-events-none fixed right-3 top-[74px] z-20 flex justify-end md:right-4">
-        <SailingInstrumentPanel
-          data={instrumentData}
-          onSteerStep={onSteerStep}
-          onSetMainsheet={onSetMainsheet}
-          onSetJibsheet={onSetJibsheet}
-          onSetAutopilot={onSetAutopilot}
-        />
+        <div className="pointer-events-none flex justify-end w-full">
+          <SailingInstrumentPanel
+            data={instrumentData}
+            collapsed={instrumentsCollapsed}
+            onToggleCollapse={() => setInstrumentsCollapsed((prev) => !prev)}
+            onSteerStep={onSteerStep}
+            onSetMainsheet={onSetMainsheet}
+            onSetJibsheet={onSetJibsheet}
+            onSetAutopilot={onSetAutopilot}
+          />
+        </div>
       </div>
 
       <SailingLessonCard sim={sim} />
@@ -408,9 +586,9 @@ export function SailingHUD({
             {/* Tab Content */}
             <div className="p-4">
               {activeTab === 'helm' && (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-center">
                   {/* Rudder & Reefing */}
-                  <div className="md:col-span-4 space-y-2.5">
+                  <div className="lg:col-span-4 space-y-2.5 min-w-0">
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
@@ -450,7 +628,7 @@ export function SailingHUD({
                   </div>
 
                   {/* Mainsheet & Jibsheet Trim */}
-                  <div className="md:col-span-5 space-y-3">
+                  <div className="lg:col-span-5 space-y-3 min-w-0">
                     <div>
                       <div className="flex items-center justify-between text-xs mb-1">
                         <label htmlFor="mainsheet-slider" className="text-slate-300 font-medium">
@@ -514,12 +692,12 @@ export function SailingHUD({
                   </div>
 
                   {/* Arcade <-> Simulation Realism Slider with Discrete Switches */}
-                  <div className="md:col-span-3 bg-slate-900/70 border border-slate-800 rounded-lg p-3">
+                  <div className="lg:col-span-3 min-w-0 bg-slate-900/70 border border-slate-800 rounded-lg p-3">
                     {(() => {
                       const prof = getRealismProfile(sim.simRealism, spec.noGoAngleDeg);
                       return (
                         <>
-                          <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-xs mb-1">
                             <label htmlFor="realism-slider" className="font-semibold text-slate-200 whitespace-nowrap">
                               Physics Mode
                             </label>

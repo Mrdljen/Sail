@@ -167,9 +167,18 @@ export function byTheLeeDelftResiduaryResistanceN(
     if (fnRaw < 0.1) {
       const ratio = fnRaw / 0.1;
       rr *= ratio * ratio;
-    } else if (fnRaw > 0.6) {
-      const ratio = fnRaw / 0.6;
-      rr *= ratio * ratio;
+    } else if (fnRaw > HYDRO_TUNING.delftWaveWallFn) {
+      // Displacement cruiser transom/wave-wall floor so semi-planing DSYHS Fn=0.5..0.6 plateau never lets heavy hulls sail unrealistically fast
+      const wallV = HYDRO_TUNING.delftWaveWallFn * Math.sqrt(hull.lwlM * DELFT_GRAVITY);
+      const wallRr = byTheLeeDelftResiduaryResistanceN(hull, wallV, true);
+      const waveWallRatio = fnRaw / HYDRO_TUNING.delftWaveWallFn;
+      const barrierRr = wallRr * Math.pow(waveWallRatio, HYDRO_TUNING.delftWaveWallExp);
+      if (fnRaw > 0.6) {
+        const postRatio = fnRaw / 0.6;
+        rr = Math.max(rr * Math.pow(postRatio, HYDRO_TUNING.delftPostPlanarResiduaryExp), barrierRr);
+      } else {
+        rr = Math.max(rr, barrierRr);
+      }
     }
   }
   return rr;
@@ -293,7 +302,9 @@ export function evaluateHullResistance(
   const frictionalDragN = 0.5 * DELFT_WATER_DENSITY * absV * absV * cf * swcHeeledM2 * foulingDragMult;
 
   const rawResiduaryN = byTheLeeDelftResiduaryResistanceN(hull, absV, false);
-  const residuaryDragN = rawResiduaryN * range.correctionFactor;
+  const absHeel = Math.abs(heelDeg);
+  const heelResMult = 1 + HYDRO_TUNING.heelResiduaryDragCoeff * Math.pow(absHeel / 30, 2);
+  const residuaryDragN = rawResiduaryN * range.correctionFactor * heelResMult;
 
   const appendageFrac =
     keelType === 'long'

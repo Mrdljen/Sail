@@ -19,6 +19,7 @@ import {
   croatiaDepthAtPassage,
   croatiaRouteBearingDeg,
   createCroatiaRouteFrame,
+  findClearCroatiaSpawn,
   isCroatiaPassage,
   resolveCroatiaPassageStep,
 } from '../world/croatiaCoast.js';
@@ -182,6 +183,15 @@ export function createInitialSimulationState(
     : Math.max(45, computeGreatCircleNm(origin.lat, origin.lon, dest.lat, dest.lon));
   const isCroatiaRoute = isCroatiaPassage(origin.id, dest.id);
   const initialHeadingDeg = isCroatiaRoute ? croatiaRouteBearingDeg(origin, dest) : 90;
+  const croatiaSpawn = isCroatiaRoute
+    ? findClearCroatiaSpawn(
+        createCroatiaRouteFrame(origin, dest, totalDistanceNm),
+        PASSAGE_NM_TO_WORLD_M,
+        75,
+      )
+    : null;
+  const initialXNm = croatiaSpawn ? croatiaSpawn.xNm : 2.2;
+  const initialZNm = croatiaSpawn ? croatiaSpawn.zNm : 0;
 
   const initSpeedKts = Math.min(spec.hullSpeedKts * 0.72, 4.8 + (spec.lengthFt - 19) * 0.08);
   const simRealism = 0.65;
@@ -301,9 +311,9 @@ export function createInitialSimulationState(
       toName: dest.name,
       totalDistanceNm,
       distanceSailedNm: 0,
-      xNm: isCroatiaRoute ? 0.25 : 2.2,
-      zNm: 0,
-      depthM: computeDepthAtPassage(isCroatiaRoute ? 0.25 : 2.2, 0, totalDistanceNm, origin.id, dest.id),
+      xNm: initialXNm,
+      zNm: initialZNm,
+      depthM: computeDepthAtPassage(initialXNm, initialZNm, totalDistanceNm, origin.id, dest.id),
       elapsedHours: 0,
       peakSpeedKts: initSpeedKts,
       maxGustKts: 17,
@@ -846,12 +856,12 @@ function stepFixedSubstep(
       routeStep.hitLand && routeStep.depthM < CROATIA_MIN_SAILABLE_DEPTH_M;
     nextDepthM = routeStep.depthM;
     if (croatiaLandCollision) {
-      nextSurgeVelMs = 0;
-      nextSwayVelMs = 0;
-      boatSpeedKts = 0;
-      sogKts = 0;
+      nextSurgeVelMs = clamp(nextSurgeVelMs, -0.45, 0.35);
+      nextSwayVelMs *= 0.25;
+      boatSpeedKts = Math.max(0, nextSurgeVelMs * MS_TO_KTS);
+      sogKts = boatSpeedKts;
       cogDeg = headingDeg;
-      distNmStep = 0;
+      distNmStep = Math.hypot(nextX - prev.passage.xNm, nextZ - prev.passage.zNm);
     }
   } else {
     nextDepthM = computeDepthAtPassage(
@@ -861,6 +871,17 @@ function stepFixedSubstep(
       prev.passage.fromHubId,
       prev.passage.toHubId,
     );
+    // Keep boats off dry Trade-Wind island meshes (< 1.3m) while allowing steering back toward deep water
+    if (nextDepthM < 1.3 && nextDepthM < depthM) {
+      nextX = prev.passage.xNm;
+      nextZ = prev.passage.zNm;
+      nextDepthM = depthM;
+      nextSurgeVelMs = clamp(nextSurgeVelMs, -0.45, 0.35);
+      nextSwayVelMs *= 0.25;
+      boatSpeedKts = Math.max(0, nextSurgeVelMs * MS_TO_KTS);
+      sogKts = boatSpeedKts;
+      distNmStep = 0;
+    }
   }
 
   // 6. Wear & Maintenance Degradation + Equipment Chaining

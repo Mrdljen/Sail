@@ -40,6 +40,7 @@ export interface MarineInstrumentData {
     targetUpwindAngleDeg: number;
     mainsheetPct: number;
     jibsheetPct: number;
+    boomSide: number;
     rudderAngleDeg: number;
     noGoAngleDeg: number;
     autopilotMode: SimulationState['autopilotMode'];
@@ -78,6 +79,15 @@ function normalizeAngle180(degrees: number): number {
 
 function normalizeAngle360(degrees: number): number {
   return ((degrees % 360) + 360) % 360;
+}
+
+/** Formats signed relative wind angle (-180..+180) in marine Port/Starboard notation, e.g. 065°P or 065°S. */
+export function formatRelativeWindAngle(degrees: number): string {
+  const norm = normalizeAngle180(degrees);
+  const absDeg = Math.round(Math.abs(norm));
+  const padded = String(absDeg).padStart(3, '0');
+  if (absDeg === 0 || absDeg === 180) return `${padded}°`;
+  return `${padded}°${norm < 0 ? 'P' : 'S'}`;
 }
 
 /** No-go clearance margin for a simple close-hauled target when no vessel polar is installed. */
@@ -139,6 +149,7 @@ export function toMarineInstrumentData(state: SimulationState, noGoAngleDeg: num
       targetUpwindAngleDeg,
       mainsheetPct: state.mainsheetPct,
       jibsheetPct: state.jibsheetPct,
+      boomSide: state.boomSide,
       rudderAngleDeg: state.rudderAngleDeg,
       noGoAngleDeg,
       autopilotMode: state.autopilotMode,

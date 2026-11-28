@@ -69,3 +69,14 @@ This project ports specific algorithms and procedural ocean patterns from extern
    - Source: https://maps.pispace.eu/data/croatia/ (Croatia 21 county polygons from Natural Earth 1:10m); upstream terms: https://www.naturalearthdata.com/about/terms-of-use/
    - License: **Public domain** under Natural Earth's terms of use.
    - `src/world/croatiaCoastData.js` contains the geometry only. The polygons are generalized regional land outlines, not surveyed shoreline or bathymetry data; no source code is copied.
+
+## Coastal & Harbor 3D Assets (2026-11-28)
+
+1. **Kenney Pirate Kit, Nature Kit & Town Kit (`KenneyNL`)**
+   - Source: `https://kenney.nl` (`https://github.com/shorepine/kenney`)
+   - License: **CC0 1.0 Universal (Public Domain Dedication)**.
+   - Local hosted assets in `public/assets/coastal/`:
+     - `pirate/`: `lighthouse-tower.glb`, `wooden-dock.glb`, `harbor-roof.glb`, `palm-tree.glb`, `coastal-rocks.glb`, `rowboat.glb`, `barrel.glb`, `crate.glb`, `Textures/colormap.png`
+     - `nature/`: `pine-tree.glb`, `oak-tree.glb`
+     - `town/`: `lantern.glb`, `Textures/colormap.png`
+

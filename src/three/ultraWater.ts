@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import type { UltraOceanWeatherParams } from '../sim/oceanConfig';
+import {
+  N_SPECTRAL_WAVES,
+  SPECTRAL_FIELD,
+  SPECTRAL_REF_HEIGHT,
+  type UltraOceanWeatherParams,
+} from '../sim/oceanConfig';
 
 /**
  * WebGL2-only Ultra Water Ocean Module
@@ -9,8 +14,9 @@ import type { UltraOceanWeatherParams } from '../sim/oceanConfig';
  *   - src/water/OceanSim.js (4-cascade JONSWAP spectrum + Stockham radix-2 FFT + LEAN slopes)
  *   - src/water/OceanSurface.js (camera-centered polar grid, Cox-Munk roughness, Lagarde Fresnel,
  *     GGX + Poisson facet sun glints, Atlas SSS crests, two-layer eroded Voronoi foam)
- * Adapted for Meridian Passage open-ocean WebGL2 rendering with passage offset scrolling,
- * Sky.js-matched analytical sky reflection & fog, Three.js ACES/sRGB output, and hull exclusion.
+ * Adapted for Meridian Passage open-ocean WebGL2 rendering with shared SPECTRAL_FIELD macro waves
+ * (exact hull/wake height parity), high-frequency JONSWAP FFT chop & LEAN detail, Sky.js-matched
+ * analytical sky reflection & fog, Kelvin stern V-wake, Three.js ACES/sRGB output, and hull exclusion.
  */
 
 const QUAD_GEO = new THREE.BufferGeometry();
@@ -677,22 +683,32 @@ function buildPolarGrid(angular: number): THREE.BufferGeometry {
 function makeSurfaceVert(nTex: number): string {
   return /* glsl */ `
 #define N_TEX ${nTex.toFixed(1)}
-uniform sampler2D uDisp0, uDisp1, uDisp2;
+#define N_WAVES ${N_SPECTRAL_WAVES}
+const float REF_HEIGHT = ${SPECTRAL_REF_HEIGHT.toFixed(6)};
+
+uniform sampler2D uDisp1, uDisp2;
 uniform sampler2D uSlope0, uSlope1, uSlope2, uSlope3;
 uniform vec4 uLength;
 uniform vec2 uOffset;
 uniform float uGridScale;
 uniform float uCellStep;
 uniform float uWind;
+uniform float uSpectralTime;
+uniform float uWaveHeight;
+uniform vec3 uBoatHull;
+uniform vec4 uWaveA[N_WAVES];
+uniform vec4 uWaveB[N_WAVES];
 
 out vec3 vWorld;
 out vec2 vXZ;
 out float vUnresolved;
+out vec2 vMacroSlope;
+out float vMacroJac;
+out float vWaveCrest;
 
-vec3 waterDisplacement(vec2 xz, vec3 lod) {
-  return textureLod(uDisp0, xz / uLength.x, max(lod.x, 0.0)).xyz
-       + textureLod(uDisp1, xz / uLength.y, max(lod.y, 0.0)).xyz
-       + textureLod(uDisp2, xz / uLength.z, max(lod.z, 0.0)).xyz;
+vec3 fftChopDisplacement(vec2 xz, vec3 lod) {
+  return textureLod(uDisp1, xz / uLength.y, max(lod.y, 0.0)).xyz * 0.32
+       + textureLod(uDisp2, xz / uLength.z, max(lod.z, 0.0)).xyz * 0.55;
 }
 
 void main() {
@@ -701,11 +717,46 @@ void main() {
   float scale = r > ${OUTER.toFixed(1)} ? 1.0 : uGridScale;
   vec2 worldBase = cameraPosition.xz + local * scale;
   vec2 xz = worldBase + uOffset;
+
+  // Macro displacement locked 1:1 to SPECTRAL_FIELD (exact match with CPU sampleGerstnerMotion & hull)
+  float distHull = length(worldBase);
+  float farAtten = 1.0 - smoothstep(260.0, 960.0, distHull) * 0.78;
+  float chopAtten = 1.0 - smoothstep(95.0, 380.0, distHull) * 0.72;
+  float waveScale = clamp(uWaveHeight, 0.25, 3.6) * 0.48 * farAtten;
+
+  vec3 dispMacro = vec3(0.0);
+  vec3 tx = vec3(1.0, 0.0, 0.0);
+  vec3 tz = vec3(0.0, 0.0, 1.0);
+  for (int i = 0; i < N_WAVES; i++) {
+    vec2 d = uWaveA[i].xy;
+    float k = uWaveA[i].z;
+    float cSpd = uWaveA[i].w;
+    float a = uWaveB[i].x * waveScale;
+    float st = uWaveB[i].y * chopAtten;
+    float ph0 = uWaveB[i].z;
+
+    float ph = k * dot(d, xz) - cSpd * uSpectralTime + ph0;
+    float s = sin(ph);
+    float c = cos(ph);
+    float qa = st * a;
+    dispMacro.xz += d * (qa * c);
+    dispMacro.y += a * s;
+    float qk = qa * k * s;
+    float ak = a * k * c;
+    tx += vec3(-qk * d.x * d.x, ak * d.x, -qk * d.x * d.y);
+    tz += vec3(-qk * d.x * d.y, ak * d.y, -qk * d.y * d.y);
+  }
+
+  // Layer JONSWAP high-frequency FFT chop outside the hull envelope so water never pokes inside dry sole
+  float hullLen = max(4.5, uBoatHull.x);
+  float hullDamp = smoothstep(hullLen * 0.75, hullLen * 2.2, distHull);
   float cell = max(r, ${INNER.toFixed(1)}) * uCellStep * scale;
-  vec3 d = waterDisplacement(xz, log2(cell * N_TEX / uLength.xyz) + 1.0);
-  // Gently taper extreme crests in the far field to keep horizon clean
-  float farFade = 1.0 - smoothstep(420.0, 1400.0, r * scale) * 0.55;
-  d *= farFade;
+  vec3 dFft = fftChopDisplacement(xz + dispMacro.xz, log2(cell * N_TEX / uLength.xyz) + 1.0) * hullDamp * farAtten;
+
+  vec3 macroN = normalize(cross(tz, tx));
+  vMacroSlope = vec2(-macroN.x / max(macroN.y, 0.22), -macroN.z / max(macroN.y, 0.22));
+  vMacroJac = tx.x * tz.z - tx.z * tz.x;
+  vWaveCrest = clamp((dispMacro.y / max(0.32, REF_HEIGHT * waveScale)) * 0.52 + 0.5, 0.0, 1.0);
 
   vec4 m0 = textureLod(uSlope0, vec2(0.5), 8.0);
   vec4 m1 = textureLod(uSlope1, vec2(0.5), 8.0);
@@ -715,8 +766,12 @@ void main() {
     0.003 + 0.00512 * uWind - (m0.z + m0.w + m1.z + m1.w + m2.z + m2.w + m3.z + m3.w),
     0.0
   );
-  vXZ = xz;
-  vWorld = vec3(worldBase.x + d.x, d.y, worldBase.y + d.z);
+  vXZ = xz + dispMacro.xz;
+  vWorld = vec3(
+    worldBase.x + dispMacro.x + dFft.x,
+    dispMacro.y + dFft.y,
+    worldBase.y + dispMacro.z + dFft.z
+  );
   gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
 }
 `;
@@ -731,6 +786,8 @@ uniform sampler2D uSlope0, uSlope1, uSlope2, uSlope3;
 uniform sampler2D uFoamTex;
 uniform vec4 uLength;
 uniform float uTime;
+uniform float uWaveHeight;
+uniform float uBoatSpeed;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uSkyHorizon;
@@ -749,6 +806,9 @@ uniform vec3 uBoatHull;
 in vec3 vWorld;
 in vec2 vXZ;
 in float vUnresolved;
+in vec2 vMacroSlope;
+in float vMacroJac;
+in float vWaveCrest;
 out vec4 fragColor;
 
 float hash12(vec2 p) {
@@ -792,7 +852,6 @@ vec3 skyAnalytical(vec3 dir, float rough) {
   float y = max(dir.y, 0.0);
   float grad = clamp(pow(y, 0.68) * 1.25, 0.0, 1.0);
   vec3 skyCol = mix(uSkyHorizon, uSkyZenith, grad);
-  // Subtle solar forward scatter halo in sky reflection
   float sunCos = max(dot(normalize(dir), uSunDir), 0.0);
   float halo = pow(sunCos, mix(18.0, 3.0, clamp(rough * 3.0, 0.0, 1.0))) * 0.28 * (1.0 - uSquallMix * 0.8);
   return skyCol + uSunColor * halo;
@@ -836,9 +895,9 @@ void main() {
   float bt = bPos.z / max(1.0, uBoatHull.x) + 0.5;
   float hullHw = glslHullHalfWidth(bt, uBoatHull.y);
   if (
-    bt > 0.28 && bt < 0.87 &&
-    abs(bPos.x) < hullHw * 0.44 &&
-    bPos.y < 0.32 * uBoatHull.z &&
+    bt > 0.25 && bt < 0.85 &&
+    abs(bPos.x) < hullHw * 0.36 &&
+    bPos.y < 0.25 * uBoatHull.z &&
     bPos.y > -0.02 * uBoatHull.z
   ) {
     discard;
@@ -848,20 +907,35 @@ void main() {
   float dist = length(toCam);
   vec3 V = toCam / max(dist, 1e-4);
 
-  // 4-cascade LEAN slopes + second moments
+  // Combine unified SPECTRAL_FIELD macro wave slope + 4-cascade FFT LEAN detail slopes
   vec4 s0 = texture(uSlope0, vXZ / uLength.x);
   vec4 s1 = texture(uSlope1, vXZ / uLength.y);
   vec4 s2 = texture(uSlope2, vXZ / uLength.z);
   vec4 s3 = texture(uSlope3, vXZ / uLength.w);
 
-  // Wind slicks modulate capillary cascades
   float slick = smoothstep(0.3, 0.7, vnoise(vXZ * 0.006 + uTime * 0.01));
   float sl2 = mix(0.75, 1.0, slick);
   float sl3 = mix(0.4, 1.0, slick);
   s2.xy *= sl2; s2.zw *= sl2 * sl2;
   s3.xy *= sl3; s3.zw *= sl3 * sl3;
 
-  vec2 slope = s0.xy + s1.xy + s2.xy + s3.xy;
+  // Dynamic Kelvin V-wake ripple & foam trailing aft of stern (+z in hull local coords)
+  float speedFactor = smoothstep(0.5, 6.2, uBoatSpeed);
+  float wakeDist = bPos.z - uBoatHull.x * 0.38;
+  float wakeFoam = 0.0;
+  vec2 wakeSlope = vec2(0.0);
+  if (speedFactor > 0.01 && wakeDist > 0.0 && wakeDist < 42.0) {
+    float wakeHalf = uBoatHull.y * 0.32 + wakeDist * 0.35;
+    float edgeDist = abs(abs(bPos.x) - wakeHalf);
+    float armBand = exp(-(edgeDist * edgeDist) / 0.85);
+    float centerBand = exp(-(bPos.x * bPos.x) / (0.65 + wakeDist * 0.14));
+    float fadeAft = (1.0 - smoothstep(4.0, 42.0, wakeDist)) * speedFactor;
+    float chevron = sin(wakeDist * 2.4 - uTime * (1.8 + uBoatSpeed * 0.55) - abs(bPos.x) * 1.4);
+    wakeFoam = clamp((armBand * 0.72 + centerBand * 0.58) * fadeAft * (0.65 + 0.35 * chevron), 0.0, 0.85);
+    wakeSlope = vec2(sign(bPos.x) * armBand, -0.35 * centerBand) * chevron * fadeAft * 0.24;
+  }
+
+  vec2 slope = vMacroSlope + s0.xy * 0.25 + s1.xy * 0.55 + s2.xy + s3.xy + wakeSlope;
   vec2 variance = max(s0.zw - s0.xy * s0.xy, 0.0)
                 + max(s1.zw - s1.xy * s1.xy, 0.0)
                 + max(s2.zw - s2.xy * s2.xy, 0.0)
@@ -879,19 +953,23 @@ void main() {
   float NoL = dot(Nrm, uSunDir);
   float sunElev = smoothstep(-0.04, 0.22, uSunDir.y);
 
-  // Jacobian whitecap turbulence + bow waterline collar
-  float jac0 = texture(uDisp0, vXZ / uLength.x).w;
+  // Unified macro wave + FFT Jacobian whitecap turbulence + bow waterline collar + Kelvin V-wake
   float jac1 = texture(uDisp1, vXZ / uLength.y).w;
   float jac2 = texture(uDisp2, vXZ / uLength.z).w;
-  float jac = jac0 + jac1 + jac2 - 2.0;
-  float foam = clamp((uFoam.x - jac) * uFoam.y, 0.0, 1.0);
+  float fftJac = (jac1 + jac2) * 0.5;
+  float seaStorm = clamp((uWaveHeight - 0.55) / 2.2 + uSquallMix * 0.45, 0.0, 1.0);
+  float macroBreak = smoothstep(mix(0.35, 0.62, seaStorm), 0.08, vMacroJac);
+  float fftBreak = clamp((uFoam.x - fftJac) * uFoam.y * 0.72, 0.0, 1.0);
+  float crestWhitecap = smoothstep(mix(0.84, 0.68, seaStorm), 1.02, vWaveCrest) * (0.28 + 0.58 * seaStorm);
+  float foam = max(max(macroBreak * (0.35 + 0.55 * seaStorm), fftBreak), crestWhitecap);
 
   float collarDist = abs(bPos.x) - hullHw;
-  if (bt > -0.02 && bt < 1.08 && collarDist >= -0.04 && collarDist < 0.62 && abs(bPos.y - 0.08 * uBoatHull.z) < 0.44) {
-    float falloff = 1.0 - smoothstep(0.0, 0.62, max(0.0, collarDist));
-    float bowBoost = smoothstep(0.38, 0.0, bt) * 0.45 + (bt > 0.78 ? 0.36 : 0.22);
-    foam = max(foam, clamp(falloff * bowBoost * 0.9, 0.0, 0.75));
+  if (bt > -0.02 && bt < 1.08 && collarDist >= -0.04 && collarDist < 0.65 && abs(bPos.y - 0.08 * uBoatHull.z) < 0.45) {
+    float falloff = 1.0 - smoothstep(0.0, 0.65, max(0.0, collarDist));
+    float bowBoost = smoothstep(0.38, 0.0, bt) * (0.4 + 0.25 * speedFactor) + (bt > 0.78 ? 0.36 : 0.22);
+    foam = max(foam, clamp(falloff * bowBoost * 0.92, 0.0, 0.82));
   }
+  foam = max(foam, wakeFoam);
 
   // Deep-ocean & coastal-shoal scatter + Atlas SSS crest translucency
   vec3 ambient = uSkyZenith * 0.42 + uSkyHorizon * 0.58;
@@ -1016,6 +1094,11 @@ export class UltraWaterOcean {
       uCellStep: { value: (2 * Math.PI) / this.angular },
       uWind: { value: 9 },
       uTime: { value: 0 },
+      uSpectralTime: { value: 0 },
+      uWaveHeight: { value: 1.1 },
+      uBoatSpeed: { value: 0 },
+      uWaveA: { value: SPECTRAL_FIELD.uniformA },
+      uWaveB: { value: SPECTRAL_FIELD.uniformB },
       uSunDir: { value: new THREE.Vector3(0.4, 0.65, -0.5).normalize() },
       uSunColor: { value: new THREE.Color(0xfff1d6) },
       uSkyHorizon: { value: new THREE.Color(0x9bd2ea) },
@@ -1053,6 +1136,9 @@ export class UltraWaterOcean {
     env: {
       offsetX: number;
       offsetZ: number;
+      spectralTime: number;
+      waveHeightM: number;
+      boatSpeedKts: number;
       sunDir: THREE.Vector3;
       sunColor: THREE.Color;
       skyHorizon: THREE.Color;
@@ -1078,8 +1164,12 @@ export class UltraWaterOcean {
 
     u.uWind.value = weatherParams.windSpeed;
     u.uTime.value = this.elapsed;
+    u.uSpectralTime.value = env.spectralTime;
+    u.uWaveHeight.value = env.waveHeightM;
+    u.uBoatSpeed.value = env.boatSpeedKts;
     (u.uOffset.value as THREE.Vector2).set(env.offsetX, env.offsetZ);
-    u.uGridScale.value = Math.max(1, Math.abs(camera.position.y) / 2);
+    // Keep inner polar grid at full <0.5 m vertex resolution around the boat for all normal views
+    u.uGridScale.value = Math.max(1.0, Math.min(2.6, Math.abs(camera.position.y) / 14));
 
     const coarse =
       Math.abs(camera.position.y) >

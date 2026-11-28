@@ -881,11 +881,19 @@ export function buildSailboatModel(
   disposables.push(compBaseGeo, compFaceGeo, compFaceMat);
 
   const binnacle = new THREE.Mesh(compBaseGeo, brassMat);
-  binnacle.position.set(
-    0,
-    cockpitCenterLocal.y + (meta.shipFamily === 'sergei' ? 0.56 * scaleFactor : 0.28 * scaleFactor),
-    cockpitCenterLocal.z - (meta.shipFamily === 'sergei' ? 0.28 * scaleFactor : 0.45 * scaleFactor),
-  );
+  if (spec.hasWheel) {
+    binnacle.position.set(
+      0,
+      cockpitCenterLocal.y + (meta.shipFamily === 'sergei' ? 0.52 * scaleFactor : 0.34 * scaleFactor),
+      cockpitCenterLocal.z + 0.12 * scaleFactor,
+    );
+  } else {
+    binnacle.position.set(
+      -0.23 * scaleFactor,
+      cockpitCenterLocal.y + 0.15 * scaleFactor,
+      cockpitCenterLocal.z - 0.58 * scaleFactor,
+    );
+  }
   hullPivot.add(binnacle);
   const compassCardMesh = new THREE.Mesh(compFaceGeo, compFaceMat);
   compassCardMesh.rotation.x = -Math.PI / 2;
@@ -927,25 +935,32 @@ export function buildSailboatModel(
     helmControlMesh = tillerGroup;
   }
 
-  // Add a real-time helm repeater and controllable sheet winches to the imported cockpit.
-  const helmHousingGeo = new THREE.BoxGeometry(0.52 * scaleFactor, 0.34 * scaleFactor, 0.065 * scaleFactor);
-  const helmScreenGeo = new THREE.PlaneGeometry(0.46 * scaleFactor, 0.28 * scaleFactor);
+  // Real-time cockpit helm repeater mounted below eye sightline, facing aft (+Z) toward the helmsman.
+  const helmHousingGeo = new THREE.BoxGeometry(0.36 * scaleFactor, 0.22 * scaleFactor, 0.048 * scaleFactor);
+  const helmScreenGeo = new THREE.PlaneGeometry(0.32 * scaleFactor, 0.18 * scaleFactor);
   const helmHousingMat = new THREE.MeshStandardMaterial({ color: 0x111a21, roughness: 0.34, metalness: 0.5 });
   const helmScreenMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.helmInstrumentTex,
     emissive: 0xffffff,
     emissiveMap: textures.helmInstrumentTex,
-    emissiveIntensity: 0.82,
+    emissiveIntensity: 0.88,
     roughness: 0.18,
   });
   disposables.push(helmHousingGeo, helmScreenGeo, helmHousingMat, helmScreenMat);
   const helmDisplay = new THREE.Mesh(helmHousingGeo, helmHousingMat);
-  helmDisplay.position.copy(cockpitCenterLocal).add(new THREE.Vector3(0, 0.55 * scaleFactor, -0.18 * scaleFactor));
+  if (spec.hasWheel) {
+    // Pedestal MFD pod tucked neatly ahead of the wheel, angled upward toward helmsman
+    helmDisplay.position.copy(cockpitCenterLocal).add(new THREE.Vector3(0, 0.72 * scaleFactor, 0.04 * scaleFactor));
+    helmDisplay.rotation.x = -0.46;
+  } else {
+    // Companionway bulkhead repeater mounted starboard of the binnacle compass, strictly below eye sightline
+    helmDisplay.position.copy(cockpitCenterLocal).add(new THREE.Vector3(0.18 * scaleFactor, 0.18 * scaleFactor, -0.64 * scaleFactor));
+    helmDisplay.rotation.x = -0.38;
+  }
   hullPivot.add(helmDisplay);
   const helmScreen = new THREE.Mesh(helmScreenGeo, helmScreenMat);
-  helmScreen.rotation.y = Math.PI;
-  helmScreen.position.set(0, 0, -0.034 * scaleFactor);
+  helmScreen.position.set(0, 0, 0.026 * scaleFactor);
   helmDisplay.add(helmScreen);
   registerInteractive(helmDisplay, 'toggle-instruments', 'Cockpit Wind / Speed / Depth Repeater');
 
@@ -1024,13 +1039,18 @@ export function buildSailboatModel(
   const cabinEyeLocal = rawToLocal(raw.cabinEyeRaw[0], raw.cabinEyeRaw[1], raw.cabinEyeRaw[2]);
   const cabinLookLocal = rawToLocal(raw.cabinLookRaw[0], raw.cabinLookRaw[1], raw.cabinLookRaw[2]);
 
-  // Procedural cabin furnishings fill the otherwise empty interior of the exterior GLBs.
-  const cabinLength = Math.min(L * 0.44, Math.max(0.9 * scaleFactor, Math.abs(cabinEyeLocal.z - cabinLookLocal.z) * 0.5));
-  const cabinWidth = Math.min(B * 0.58, 1.45 * scaleFactor);
+  // Procedural cabin furnishings tucked cleanly inside the hull interior beneath the coachroof.
+  const cabinLength = Math.min(L * 0.42, Math.max(0.85 * scaleFactor, Math.abs(cabinEyeLocal.z - cabinLookLocal.z) * 0.48));
+  const cabinWidth = Math.min(B * 0.48, 1.25 * scaleFactor);
   const cabinCenterZ = (cabinEyeLocal.z + cabinLookLocal.z) * 0.5;
-  const cabinFloorY = Math.max(0.04 * scaleFactor, Math.min(cabinEyeLocal.y, cabinLookLocal.y) - 0.52 * scaleFactor);
+  const cabinFloorY = 0.05 * scaleFactor;
   const cabinInterior = new THREE.Group();
   cabinInterior.position.set(0, cabinFloorY, cabinCenterZ);
+  cabinInterior.scale.set(
+    meta.shipFamily === 'j80' ? 0.84 : 0.96,
+    meta.shipFamily === 'j80' ? 0.62 : 0.9,
+    1.0,
+  );
   hullPivot.add(cabinInterior);
 
   const cabinWoodMat = new THREE.MeshStandardMaterial({ color: 0x64452f, roughness: 0.72 });
