@@ -101,7 +101,7 @@ export function WorldChartModal({
   const legDistanceNm =
     fromHub.id === 'lanzarote' && selectedStop.id === 'la-gomera'
       ? 100
-      : Math.max(25, computeGreatCircleNm(fromHub.lat, fromHub.lon, selectedStop.lat, selectedStop.lon));
+      : Math.max(45, computeGreatCircleNm(fromHub.lat, fromHub.lon, selectedStop.lat, selectedStop.lon));
   const cycloneAlert = isCycloneRiskMonth(selectedStop, monthOfYear);
   const routeCompatible =
     routeNetworkFor(fromHub) === routeNetworkFor(selectedStop) && fromHub.id !== selectedStop.id;
@@ -330,9 +330,9 @@ export function WorldChartModal({
                   );
                 })}
               </svg>
-              <div className="absolute bottom-3 right-3 w-56 overflow-hidden rounded-lg border border-sky-800/80 bg-slate-950/95 shadow-xl">
+              <div className="absolute bottom-3 right-3 w-64 overflow-hidden rounded-lg border border-sky-800/80 bg-slate-950/95 shadow-xl">
                 <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-sky-200">
-                  Croatian Adriatic · simplified coast
+                  Croatian Adriatic · 7 Dalmatian Ports
                 </div>
                 <svg viewBox="0 0 240 150" className="block w-full" role="img" aria-label="Croatian coast and islands">
                   <rect width="240" height="150" fill="#0b3448" />
@@ -360,7 +360,7 @@ export function WorldChartModal({
                     );
                   })}
                 </svg>
-                <div className="grid grid-cols-3 border-t border-slate-800">
+                <div className="grid grid-cols-4 border-t border-slate-800">
                   {croatiaHubs.map((hub) => (
                     <button
                       key={hub.id}
@@ -370,7 +370,7 @@ export function WorldChartModal({
                         hub.id === selectedStop.id ? 'bg-amber-500/15 text-amber-200' : 'text-slate-300 hover:bg-slate-800'
                       }`}
                     >
-                      {hub.name.split(' ')[0]}
+                      {hub.name.split(',')[0].split(' ')[0]}
                     </button>
                   ))}
                 </div>

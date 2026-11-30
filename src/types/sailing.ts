@@ -121,6 +121,7 @@ export interface BoatSpec {
   batteryCapacityAh: number;
   fridgeCapacityDays: number;
   waterTankLiters: number;
+  fuelTankLiters: number;
   spareLockerCapacity: number;
   priceCoins: number;
   hullColorHex: number;
@@ -153,8 +154,13 @@ export interface ElectricalState {
   drawWatts: number; // live consumption in W
   voltage: number; // 11.2V - 14.2V
   fridgeTempC: number; // 2°C - 16°C
-  provisionsDays: number; // food & fresh water remaining
+  provisionsDays: number; // total dry + chilled rations remaining
+  dryFoodDays: number; // non-perishable dry/canned rations
+  chilledFoodDays: number; // refrigerated galley food (spoils when fridge fails)
   waterLiters: number;
+  fuelLiters: number;
+  fuelCapacityLiters: number;
+  cookingGasPct: number; // 0 - 100% LPG stove bottle
 }
 
 export interface BoatWearState {
@@ -168,16 +174,42 @@ export interface BoatWearState {
 
 export type SystemKey = keyof BoatWearState;
 
+export type LockerCategory = 'spares' | 'water' | 'food' | 'fuel';
+
 export interface ChandleryItem {
   id: string;
   name: string;
   description: string;
   price: number;
+  category?: LockerCategory;
+  massKg?: number;
   lockerSlots?: number;
   targetSystem?: SystemKey;
   repairAmount?: number;
   provisionsDaysAdd?: number;
+  dryFoodDaysAdd?: number;
+  chilledFoodDaysAdd?: number;
   waterLitersAdd?: number;
+  fuelLitersAdd?: number;
+  cookingGasPctAdd?: number;
+}
+
+export interface PassageStockEstimate {
+  etaDays: number;
+  waterNeededL: number;
+  waterHaveL: number;
+  dryFoodNeededDays: number;
+  dryFoodHaveDays: number;
+  chilledFoodHaveDays: number;
+  fuelNeededL: number;
+  fuelHaveL: number;
+  gasNeededPct: number;
+  gasHavePct: number;
+  sparesUsed: number;
+  sparesCapacity: number;
+  ready: boolean;
+  shortages: string[];
+  topUpCostCr: number;
 }
 
 export interface InventoryState {

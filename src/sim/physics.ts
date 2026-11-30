@@ -34,6 +34,7 @@ import type {
   CharterContract,
   DistressRecoveryState,
   ExteriorModelId,
+  PassageStockEstimate,
   ReefLevel,
   SimulationState,
   SystemKey,
@@ -43,7 +44,7 @@ import type {
 
 export { classifyPointOfSail, getOptimalSheetPct, getReefAreaFactor, getRealismProfile };
 
-export const CURRENT_SAVE_VERSION = 3;
+export const CURRENT_SAVE_VERSION = 4;
 export const FIXED_PHYSICS_DT = 1 / 60; // 60 Hz deterministic fixed physics step
 
 export function normalizeAngle360(deg: number): number {
@@ -252,7 +253,12 @@ export function createInitialSimulationState(
       voltage: 12.7,
       fridgeTempC: 4.2,
       provisionsDays: spec.fridgeCapacityDays,
+      dryFoodDays: Math.ceil(spec.fridgeCapacityDays * 0.65),
+      chilledFoodDays: Math.max(1, spec.fridgeCapacityDays - Math.ceil(spec.fridgeCapacityDays * 0.65)),
       waterLiters: spec.waterTankLiters * 0.85,
+      fuelLiters: Math.round(spec.fuelTankLiters * 0.85),
+      fuelCapacityLiters: spec.fuelTankLiters,
+      cookingGasPct: 88,
     },
     wear: {
       mainsail: 96,
@@ -280,30 +286,49 @@ export function createInitialSimulationState(
       holdingQuality: 'Sand',
       holdingFactor: 0.9,
       dragging: false,
-      tideHeightM: 0.4,
+      tideHeightM: isCroatiaRoute ? 0.12 : 0.4,
       tidePhaseLabel: 'Flooding',
-      tidalCurrentDeg: 90,
-      tidalCurrentKts: 0.8,
+      tidalCurrentDeg: isCroatiaRoute ? 325 : 90,
+      tidalCurrentKts: isCroatiaRoute ? 0.12 : 0.8,
       swingAngleDeg: 0,
     },
-    weather: {
-      phase: 'trade-winds',
-      trueWindDirDeg: 25,
-      trueWindSpeedKts: 15,
-      gustSpeedKts: 17,
-      barometerHpa: 1018,
-      barometerTrend: 'Steady',
-      waveHeightM: 1.1,
-      oceanCurrentDirDeg: 110,
-      oceanCurrentKts: 0.7,
-      cloudCover: 0.25,
-      rainIntensity: 0,
-      timeOfDayHours: 10.5,
-      squallTriggered: false,
-      squallCleared: false,
-      forecastText:
-        'VHF Ch 16 Weatherfax: NE Trade Winds 14-18 kts, barometer 1018 hPa steady. Watch for afternoon squall trough near 40 NM.',
-    },
+    weather: isCroatiaRoute
+      ? {
+          phase: 'trade-winds',
+          trueWindDirDeg: 315, // Afternoon Dalmatian NW Maestral
+          trueWindSpeedKts: 13,
+          gustSpeedKts: 15,
+          barometerHpa: 1018,
+          barometerTrend: 'Steady',
+          waveHeightM: 0.72,
+          oceanCurrentDirDeg: 325,
+          oceanCurrentKts: 0.25,
+          cloudCover: 0.12,
+          rainIntensity: 0,
+          timeOfDayHours: 12.5,
+          squallTriggered: false,
+          squallCleared: false,
+          forecastText:
+            'Split Radio Ch 16: Summer Maestral NW 11-16 kts, Adriatic micro-tide 0.25m, seas 0.7m. Watch Velebit/Dinara gaps for NE Bora gusts.',
+        }
+      : {
+          phase: 'trade-winds',
+          trueWindDirDeg: 25,
+          trueWindSpeedKts: 15,
+          gustSpeedKts: 17,
+          barometerHpa: 1018,
+          barometerTrend: 'Steady',
+          waveHeightM: 1.1,
+          oceanCurrentDirDeg: 110,
+          oceanCurrentKts: 0.7,
+          cloudCover: 0.25,
+          rainIntensity: 0,
+          timeOfDayHours: 10.5,
+          squallTriggered: false,
+          squallCleared: false,
+          forecastText:
+            'VHF Ch 16 Weatherfax: NE Trade Winds 14-18 kts, barometer 1018 hPa steady. Watch for afternoon squall trough near 40 NM.',
+        },
     passage: {
       fromHubId: origin.id,
       toHubId: dest.id,
@@ -316,11 +341,11 @@ export function createInitialSimulationState(
       depthM: computeDepthAtPassage(initialXNm, initialZNm, totalDistanceNm, origin.id, dest.id),
       elapsedHours: 0,
       peakSpeedKts: initSpeedKts,
-      maxGustKts: 17,
+      maxGustKts: isCroatiaRoute ? 15 : 17,
       arrivedAtCove: false,
       voyageComplete: false,
       visitedHubIds: [origin.id],
-      monthOfYear: 11,
+      monthOfYear: isCroatiaRoute ? 7 : 11,
       channelHazardWarning: false,
       groundingCount: 0,
       upkeepChargedDays: 0,
@@ -368,7 +393,15 @@ export function migrateSaveState(rawParsed: unknown): SimulationState {
     staysailDeployed:
       typeof parsed.staysailDeployed === 'boolean' ? parsed.staysailDeployed : spec.hasStaysail,
     vesselCfg: { ...base.vesselCfg, ...(parsed.vesselCfg ?? {}) },
-    electrical: { ...base.electrical, ...(parsed.electrical ?? {}) },
+    electrical: (() => {
+      const merged = { ...base.electrical, ...(parsed.electrical ?? {}) };
+      if (typeof parsed.electrical?.dryFoodDays !== 'number' && typeof parsed.electrical?.provisionsDays === 'number') {
+        merged.dryFoodDays = Math.round(parsed.electrical.provisionsDays * 0.65 * 10) / 10;
+        merged.chilledFoodDays = Math.max(0, Math.round((parsed.electrical.provisionsDays - merged.dryFoodDays) * 10) / 10);
+      }
+      merged.provisionsDays = Math.max(0, (merged.dryFoodDays ?? 0) + (merged.chilledFoodDays ?? 0));
+      return merged;
+    })(),
     wear: { ...base.wear, ...(parsed.wear ?? {}) },
     inventory: { ...base.inventory, ...(parsed.inventory ?? {}) },
     anchor: { ...base.anchor, ...(parsed.anchor ?? {}) },
@@ -399,6 +432,8 @@ export function updateWeather(
   const progressRatio = state.passage.xNm / Math.max(1, state.passage.totalDistanceNm);
   const squallMultiplier = lerp(0.55, 1.0, state.simRealism);
 
+  const isAdriatic = isCroatiaPassage(state.passage.fromHubId, state.passage.toHubId);
+
   if (
     !w.squallCleared &&
     (forceSquall || (!w.squallTriggered && progressRatio >= 0.28 && progressRatio <= 0.65))
@@ -407,8 +442,9 @@ export function updateWeather(
       w.phase = 'barometer-falling';
       w.barometerTrend = 'Falling Rapidly';
       w.squallTriggered = true;
-      w.forecastText =
-        'SQUALL WARNING: Barometer dropping sharply! Darkening cumulonimbus front ahead—reef mainsail now.';
+      w.forecastText = isAdriatic
+        ? 'BORA / SQUALL WARNING: Barometer falling! Dark shelf cloud over Dinara ridge — NE Bora gusts building, reef mainsail now.'
+        : 'SQUALL WARNING: Barometer dropping sharply! Darkening cumulonimbus front ahead—reef mainsail now.';
     }
   }
 
@@ -416,45 +452,75 @@ export function updateWeather(
     w.barometerHpa = Math.max(999, w.barometerHpa - simHoursDelta * 14);
     w.cloudCover = clamp(w.cloudCover + simHoursDelta * 0.65, 0, 0.92);
     w.trueWindSpeedKts = lerp(w.trueWindSpeedKts, 21, clamp(simHoursDelta * 0.8, 0, 1));
-    w.gustSpeedKts = w.trueWindSpeedKts + 5;
-    w.waveHeightM = clamp(w.waveHeightM + simHoursDelta * 0.9, 1.0, 2.4);
+    if (isAdriatic) {
+      w.trueWindDirDeg = normalizeAngle360(
+        w.trueWindDirDeg + normalizeAngle180(45 - w.trueWindDirDeg) * clamp(simHoursDelta * 0.9, 0, 1),
+      );
+    }
+    w.gustSpeedKts = w.trueWindSpeedKts + (isAdriatic ? 6.5 : 5);
+    w.waveHeightM = clamp(w.waveHeightM + simHoursDelta * 0.9, isAdriatic ? 0.8 : 1.0, isAdriatic ? 2.1 : 2.4);
 
     if (forceSquall || w.barometerHpa <= 1003 || progressRatio >= 0.38) {
       w.phase = 'squall';
       w.barometerHpa = 999;
       w.cloudCover = 0.96;
-      w.rainIntensity = 0.9;
-      w.trueWindSpeedKts = lerp(24, 34, squallMultiplier);
-      w.gustSpeedKts = lerp(28, 39, squallMultiplier);
-      w.waveHeightM = lerp(2.1, 3.3, squallMultiplier);
-      w.forecastText =
-        'ACTIVE SQUALL: 30+ kt gusts and steep beam chop! Drop to Reef 1 or Reef 2 to protect sails and rigging.';
+      w.rainIntensity = isAdriatic ? 0.72 : 0.9;
+      w.trueWindDirDeg = isAdriatic ? 42 : w.trueWindDirDeg; // NE Bora catabatic surge
+      w.trueWindSpeedKts = lerp(24, isAdriatic ? 32 : 34, squallMultiplier);
+      w.gustSpeedKts = lerp(28, isAdriatic ? 38 : 39, squallMultiplier);
+      w.waveHeightM = lerp(isAdriatic ? 1.65 : 2.1, isAdriatic ? 2.65 : 3.3, squallMultiplier);
+      w.forecastText = isAdriatic
+        ? 'ACTIVE BORA SQUALL: Sharp NE catabatic gusts >30 kt & steep short Adriatic chop! Drop to Reef 1 or Reef 2.'
+        : 'ACTIVE SQUALL: 30+ kt gusts and steep beam chop! Drop to Reef 1 or Reef 2 to protect sails and rigging.';
     }
   } else if (w.phase === 'squall') {
-    const gustPulse = Math.sin(state.passage.elapsedHours * 9.0) * 4.5;
-    const baseSquall = lerp(24, 33, squallMultiplier);
+    const gustPulse = Math.sin(state.passage.elapsedHours * 9.0) * (isAdriatic ? 5.2 : 4.5);
+    const baseSquall = lerp(24, isAdriatic ? 30 : 33, squallMultiplier);
     w.trueWindSpeedKts = baseSquall + gustPulse * 0.5;
-    w.gustSpeedKts = baseSquall + 5.5 + Math.abs(gustPulse);
-    w.rainIntensity = 0.85;
+    w.gustSpeedKts = baseSquall + (isAdriatic ? 6.8 : 5.5) + Math.abs(gustPulse);
+    w.rainIntensity = isAdriatic ? 0.65 : 0.85;
 
     if (progressRatio >= 0.66) {
       w.phase = 'clearing';
       w.barometerTrend = 'Rising';
       w.squallCleared = true;
-      w.forecastText =
-        'Squall front passing astern. Barometer rising; steady trade winds returning toward landfall.';
+      w.forecastText = isAdriatic
+        ? 'Bora ridge easing. Barometer rising; gentle NW Maestral returning across outer islands.'
+        : 'Squall front passing astern. Barometer rising; steady trade winds returning toward landfall.';
     }
   } else if (w.phase === 'clearing') {
     w.barometerHpa = Math.min(1019, w.barometerHpa + simHoursDelta * 10);
-    w.cloudCover = Math.max(0.22, w.cloudCover - simHoursDelta * 0.5);
+    w.cloudCover = Math.max(isAdriatic ? 0.14 : 0.22, w.cloudCover - simHoursDelta * 0.5);
     w.rainIntensity = Math.max(0, w.rainIntensity - simHoursDelta * 0.9);
-    w.trueWindSpeedKts = lerp(w.trueWindSpeedKts, 16, clamp(simHoursDelta * 0.8, 0, 1));
+    w.trueWindSpeedKts = lerp(w.trueWindSpeedKts, isAdriatic ? 13 : 16, clamp(simHoursDelta * 0.8, 0, 1));
+    if (isAdriatic) {
+      w.trueWindDirDeg = normalizeAngle360(
+        w.trueWindDirDeg + normalizeAngle180(315 - w.trueWindDirDeg) * clamp(simHoursDelta * 0.75, 0, 1),
+      );
+    }
     w.gustSpeedKts = w.trueWindSpeedKts + 2.5;
-    w.waveHeightM = Math.max(1.1, w.waveHeightM - simHoursDelta * 0.7);
+    w.waveHeightM = Math.max(isAdriatic ? 0.75 : 1.1, w.waveHeightM - simHoursDelta * 0.7);
     if (w.barometerHpa >= 1016) {
       w.phase = 'trade-winds';
       w.barometerTrend = 'Steady';
     }
+  } else if (isAdriatic) {
+    // Dalmatian diurnal thermal Maestral (11-18h NW 11-17 kt) vs gentle SE Jugo / night land breeze
+    const tod = w.timeOfDayHours;
+    const isAfternoonThermal = tod >= 10.5 && tod <= 19.0;
+    const thermalStrength = isAfternoonThermal
+      ? Math.sin(((tod - 10.5) / 8.5) * Math.PI)
+      : 0;
+    const targetDir = isAfternoonThermal ? 315 + Math.sin(state.passage.elapsedHours * 0.2) * 10 : 145;
+    w.trueWindDirDeg = normalizeAngle360(
+      w.trueWindDirDeg + normalizeAngle180(targetDir - w.trueWindDirDeg) * clamp(simHoursDelta * 0.45, 0, 1),
+    );
+    w.trueWindSpeedKts = clamp(8.5 + thermalStrength * 7.8 + Math.sin(tod * 0.8) * 1.1, 7.5, 18.0);
+    w.gustSpeedKts = w.trueWindSpeedKts + (1.8 + thermalStrength * 1.4);
+    w.waveHeightM = clamp(0.45 + (w.trueWindSpeedKts - 7.5) * 0.055, 0.4, 1.25);
+    w.cloudCover = isAfternoonThermal ? 0.12 : 0.18;
+    w.barometerHpa = 1018;
+    w.rainIntensity = 0;
   } else {
     const breezeCycle = Math.sin(w.timeOfDayHours * 0.5) * 2.0;
     w.trueWindSpeedKts = clamp(15 + breezeCycle, 11, 21);
@@ -510,9 +576,32 @@ export function updateElectricalAndGalley(
     e.fridgeTempC = lerp(e.fridgeTempC, 24.0, clamp(simHoursDelta * 0.35, 0, 1));
   }
 
-  const spoilageMultiplier = e.fridgeTempC > 10 ? 2.1 : 1.0;
-  e.provisionsDays = Math.max(0, e.provisionsDays - (simHoursDelta / 24) * spoilageMultiplier);
-  e.waterLiters = Math.max(0, e.waterLiters - (simHoursDelta / 24) * 3.5);
+  const simDays = simHoursDelta / 24;
+  const spoilageMultiplier = e.fridgeTempC > 10 ? 2.4 : 1.0;
+  let dryFoodDays = typeof e.dryFoodDays === 'number' ? e.dryFoodDays : e.provisionsDays * 0.65;
+  let chilledFoodDays = typeof e.chilledFoodDays === 'number' ? e.chilledFoodDays : e.provisionsDays * 0.35;
+
+  // Spoilage hits chilled galley food rapidly when fridge > 10 C; crew eat chilled stores first, then dry rations
+  if (chilledFoodDays > 0) {
+    const chilledDrop = simDays * spoilageMultiplier;
+    if (chilledDrop <= chilledFoodDays) {
+      chilledFoodDays -= chilledDrop;
+    } else {
+      const leftoverNeed = Math.max(0, simDays - chilledFoodDays / spoilageMultiplier);
+      chilledFoodDays = 0;
+      dryFoodDays = Math.max(0, dryFoodDays - leftoverNeed);
+    }
+  } else {
+    dryFoodDays = Math.max(0, dryFoodDays - simDays);
+  }
+
+  e.dryFoodDays = Math.max(0, dryFoodDays);
+  e.chilledFoodDays = Math.max(0, chilledFoodDays);
+  e.provisionsDays = e.dryFoodDays + e.chilledFoodDays;
+  e.waterLiters = Math.max(0, e.waterLiters - simDays * 3.5);
+  e.cookingGasPct = Math.max(0, (e.cookingGasPct ?? 88) - simDays * 3.5);
+  e.fuelLiters = Math.max(0, e.fuelLiters ?? spec.fuelTankLiters * 0.85);
+  e.fuelCapacityLiters = spec.fuelTankLiters;
 
   return e;
 }
@@ -525,9 +614,12 @@ export function updateAnchorAndTide(
   _depthM: number,
 ): { anchor: SimulationState['anchor']; xNm: number; zNm: number; headingDeg: number } {
   const a = { ...state.anchor };
+  const isAdriatic = isCroatiaPassage(state.passage.fromHubId, state.passage.toHubId);
+  const tideAmplitudeM = isAdriatic ? 0.25 : 1.15;
+  const maxTideCurrentKts = isAdriatic ? 0.18 : 1.4;
 
   const tideCycleRad = (state.passage.elapsedHours / 12.42) * Math.PI * 2;
-  a.tideHeightM = Math.sin(tideCycleRad) * 1.15;
+  a.tideHeightM = Math.sin(tideCycleRad) * tideAmplitudeM;
   const tideSlope = Math.cos(tideCycleRad);
 
   if (Math.abs(tideSlope) < 0.18) {
@@ -536,8 +628,10 @@ export function updateAnchorAndTide(
     a.tidePhaseLabel = tideSlope > 0 ? 'Flooding' : 'Ebbing';
   }
 
-  a.tidalCurrentDeg = tideSlope >= 0 ? 75 : 255;
-  a.tidalCurrentKts = Math.abs(tideSlope) * 1.4;
+  a.tidalCurrentDeg = isAdriatic
+    ? tideSlope >= 0 ? 325 : 145
+    : tideSlope >= 0 ? 75 : 255;
+  a.tidalCurrentKts = Math.abs(tideSlope) * maxTideCurrentKts;
 
   if (!a.deployed) {
     return { anchor: a, xNm, zNm, headingDeg: state.headingDeg };
@@ -823,32 +917,38 @@ function stepFixedSubstep(
   const tideRad = degToRad(prev.anchor.tidalCurrentDeg);
   const currentRad = degToRad(weather.oceanCurrentDirDeg);
 
-  const velX =
+  // Compass velocity components (NM/hr): +East, +North
+  const velEast =
     Math.sin(trackHeadingRad) * boatSpeedKts +
     Math.sin(currentRad) * weather.oceanCurrentKts +
     Math.sin(tideRad) * prev.anchor.tidalCurrentKts * coastalTideFactor;
-  const velZ =
-    -Math.cos(trackHeadingRad) * boatSpeedKts -
-    Math.cos(currentRad) * weather.oceanCurrentKts -
+  const velNorth =
+    Math.cos(trackHeadingRad) * boatSpeedKts +
+    Math.cos(currentRad) * weather.oceanCurrentKts +
     Math.cos(tideRad) * prev.anchor.tidalCurrentKts * coastalTideFactor;
 
-  let sogKts = Math.hypot(velX, velZ);
-  let cogDeg = sogKts > 0.15 ? normalizeAngle360(radToDeg(Math.atan2(velX, -velZ))) : headingDeg;
+  let sogKts = Math.hypot(velEast, velNorth);
+  let cogDeg = sogKts > 0.15 ? normalizeAngle360(radToDeg(Math.atan2(velEast, velNorth))) : headingDeg;
 
   let distNmStep = boatSpeedKts * simHoursDelta;
   const groundingImpactSpeedKts = boatSpeedKts;
-  let nextX = prev.passage.xNm + velX * simHoursDelta;
-  let nextZ = prev.passage.zNm + velZ * simHoursDelta;
+  const isCroatia = isCroatiaPassage(prev.passage.fromHubId, prev.passage.toHubId);
+  let nextX = prev.passage.xNm + velEast * simHoursDelta;
+  let nextZ = prev.passage.zNm - velNorth * simHoursDelta;
   let nextDepthM: number;
   let croatiaLandCollision = false;
-  if (isCroatiaPassage(prev.passage.fromHubId, prev.passage.toHubId)) {
+  if (isCroatia) {
     const fromHub = HANDCRAFTED_HUBS.find((hub) => hub.id === prev.passage.fromHubId) ?? HANDCRAFTED_HUBS[0];
     const toHub = HANDCRAFTED_HUBS.find((hub) => hub.id === prev.passage.toHubId) ?? HANDCRAFTED_HUBS[1];
     const routeFrame = createCroatiaRouteFrame(fromHub, toHub, prev.passage.totalDistanceNm);
+    const velAlong = velEast * routeFrame.forward.east + velNorth * routeFrame.forward.north;
+    const velLeft = velEast * routeFrame.left.east + velNorth * routeFrame.left.north;
+    const candX = prev.passage.xNm + velAlong * simHoursDelta;
+    const candZ = prev.passage.zNm + velLeft * simHoursDelta;
     const routeStep = resolveCroatiaPassageStep(
       routeFrame,
       { xNm: prev.passage.xNm, zNm: prev.passage.zNm },
-      { xNm: nextX, zNm: nextZ },
+      { xNm: candX, zNm: candZ },
     );
     nextX = routeStep.xNm;
     nextZ = routeStep.zNm;
@@ -1264,29 +1364,175 @@ export function deployOrRaiseAnchor(prev: SimulationState): SimulationState {
   };
 }
 
+export function estimatePassageStock(state: SimulationState): PassageStockEstimate {
+  const spec = BOAT_SPECS[state.boatId];
+  const remainingNm = Math.max(10, state.passage.totalDistanceNm - state.passage.xNm);
+  const avgCruiseKts = Math.max(3.4, spec.hullSpeedKts * 0.65);
+  const etaDays = Math.max(0.5, remainingNm / avgCruiseKts / 24);
+  const reserveFactor = 1.25;
+
+  const waterNeededL = Math.min(spec.waterTankLiters, Math.ceil(etaDays * 3.5 * reserveFactor + 6));
+  const dryFoodNeededDays = Math.min(
+    spec.fridgeCapacityDays + 6,
+    Number((etaDays * reserveFactor + 1.0).toFixed(1)),
+  );
+  const fuelNeededL = Math.min(spec.fuelTankLiters, Math.ceil(4 + etaDays * 2.5));
+  const gasNeededPct = Math.min(100, Math.ceil(etaDays * 4 + 12));
+
+  const waterHaveL = state.electrical.waterLiters;
+  const dryFoodHaveDays = state.electrical.dryFoodDays ?? state.electrical.provisionsDays * 0.65;
+  const chilledFoodHaveDays = state.electrical.chilledFoodDays ?? state.electrical.provisionsDays * 0.35;
+  const fuelHaveL = state.electrical.fuelLiters ?? spec.fuelTankLiters * 0.85;
+  const gasHavePct = state.electrical.cookingGasPct ?? 88;
+  const sparesUsed = countLockerSlotsUsed(state.inventory.parts);
+
+  const shortages: string[] = [];
+  let topUpCostCr = 0;
+
+  if (waterHaveL < waterNeededL) {
+    const deficit = waterNeededL - waterHaveL;
+    shortages.push(`Water (${Math.ceil(deficit)}L short)`);
+    topUpCostCr += Math.ceil(deficit / 50) * 30;
+  }
+  if (dryFoodHaveDays + chilledFoodHaveDays < dryFoodNeededDays) {
+    const deficit = dryFoodNeededDays - (dryFoodHaveDays + chilledFoodHaveDays);
+    shortages.push(`Food (${deficit.toFixed(1)}d short)`);
+    topUpCostCr += Math.ceil(deficit / 4) * 42;
+  }
+  if (fuelHaveL < fuelNeededL) {
+    const deficit = fuelNeededL - fuelHaveL;
+    shortages.push(`Diesel (${Math.ceil(deficit)}L short)`);
+    topUpCostCr += Math.ceil(deficit / 25) * 48;
+  }
+  if (gasHavePct < gasNeededPct) {
+    shortages.push('Galley LPG low');
+    topUpCostCr += 35;
+  }
+
+  return {
+    etaDays: Number(etaDays.toFixed(1)),
+    waterNeededL,
+    waterHaveL,
+    dryFoodNeededDays,
+    dryFoodHaveDays,
+    chilledFoodHaveDays,
+    fuelNeededL,
+    fuelHaveL,
+    gasNeededPct,
+    gasHavePct,
+    sparesUsed,
+    sparesCapacity: spec.spareLockerCapacity,
+    ready: shortages.length === 0,
+    shortages,
+    topUpCostCr,
+  };
+}
+
+export function topUpLockerForPassage(prev: SimulationState): SimulationState {
+  const est = estimatePassageStock(prev);
+  if (est.ready) {
+    return { ...prev, lastLogEntry: 'Voyage locker already stocked for next leg.' };
+  }
+  const spec = BOAT_SPECS[prev.boatId];
+  let coins = prev.inventory.coins;
+  let waterLiters = prev.electrical.waterLiters;
+  let dryFoodDays = prev.electrical.dryFoodDays ?? prev.electrical.provisionsDays * 0.65;
+  let chilledFoodDays = prev.electrical.chilledFoodDays ?? prev.electrical.provisionsDays * 0.35;
+  let fuelLiters = prev.electrical.fuelLiters ?? spec.fuelTankLiters * 0.85;
+  let cookingGasPct = prev.electrical.cookingGasPct ?? 88;
+  let spent = 0;
+
+  while (waterLiters < est.waterNeededL && coins >= 30 && waterLiters < spec.waterTankLiters) {
+    coins -= 30;
+    spent += 30;
+    waterLiters = Math.min(spec.waterTankLiters, waterLiters + 50);
+  }
+  while (dryFoodDays + chilledFoodDays < est.dryFoodNeededDays && coins >= 42) {
+    coins -= 42;
+    spent += 42;
+    dryFoodDays = Math.min(spec.fridgeCapacityDays + 6, dryFoodDays + 4);
+  }
+  while (fuelLiters < est.fuelNeededL && coins >= 48 && fuelLiters < spec.fuelTankLiters) {
+    coins -= 48;
+    spent += 48;
+    fuelLiters = Math.min(spec.fuelTankLiters, fuelLiters + 25);
+  }
+  if (cookingGasPct < est.gasNeededPct && coins >= 35) {
+    coins -= 35;
+    spent += 35;
+    cookingGasPct = Math.min(100, cookingGasPct + 50);
+  }
+
+  return {
+    ...prev,
+    inventory: { ...prev.inventory, coins },
+    electrical: {
+      ...prev.electrical,
+      waterLiters,
+      dryFoodDays,
+      chilledFoodDays,
+      provisionsDays: dryFoodDays + chilledFoodDays,
+      fuelLiters,
+      fuelCapacityLiters: spec.fuelTankLiters,
+      cookingGasPct,
+    },
+    alertMessage: null,
+    lastLogEntry: `Topped up voyage locker for ${est.etaDays}d passage (-${spent} Cr).`,
+  };
+}
+
 export function buyChandleryItem(prev: SimulationState, itemId: string): SimulationState {
   const item = CHANDLERY_ITEMS.find((c) => c.id === itemId);
   if (!item || prev.inventory.coins < item.price) return prev;
 
   const spec = BOAT_SPECS[prev.boatId];
 
-  // Consumables (provisions & water) apply immediately
-  if (item.provisionsDaysAdd || item.waterLitersAdd) {
+  // Consumables (water, dry/cold food, fuel, LPG) apply immediately to vessel tanks/lockers
+  if (
+    item.provisionsDaysAdd ||
+    item.dryFoodDaysAdd ||
+    item.chilledFoodDaysAdd ||
+    item.waterLitersAdd ||
+    item.fuelLitersAdd ||
+    item.cookingGasPctAdd
+  ) {
     const coins = prev.inventory.coins - item.price;
+    const prevDry = prev.electrical.dryFoodDays ?? prev.electrical.provisionsDays * 0.65;
+    const prevChilled = prev.electrical.chilledFoodDays ?? prev.electrical.provisionsDays * 0.35;
+    const dryAdd =
+      item.dryFoodDaysAdd ??
+      (item.chilledFoodDaysAdd ? 0 : item.provisionsDaysAdd ?? 0);
+    const chilledAdd = item.chilledFoodDaysAdd ?? 0;
+
+    const nextDry = Math.min(spec.fridgeCapacityDays + 6, prevDry + dryAdd);
+    const nextChilled = Math.min(spec.fridgeCapacityDays, prevChilled + chilledAdd);
+    const nextWater = Math.min(
+      spec.waterTankLiters,
+      prev.electrical.waterLiters + (item.waterLitersAdd ?? 0),
+    );
+    const nextFuel = Math.min(
+      spec.fuelTankLiters,
+      (prev.electrical.fuelLiters ?? spec.fuelTankLiters * 0.85) + (item.fuelLitersAdd ?? 0),
+    );
+    const nextGas = Math.min(
+      100,
+      (prev.electrical.cookingGasPct ?? 88) + (item.cookingGasPctAdd ?? 0),
+    );
+
     return {
       ...prev,
       inventory: { ...prev.inventory, coins },
       electrical: {
         ...prev.electrical,
-        provisionsDays: Math.min(
-          spec.fridgeCapacityDays + 4,
-          prev.electrical.provisionsDays + (item.provisionsDaysAdd ?? 0),
-        ),
-        waterLiters: Math.min(
-          spec.waterTankLiters,
-          prev.electrical.waterLiters + (item.waterLitersAdd ?? 0),
-        ),
+        dryFoodDays: nextDry,
+        chilledFoodDays: nextChilled,
+        provisionsDays: nextDry + nextChilled,
+        waterLiters: nextWater,
+        fuelLiters: nextFuel,
+        fuelCapacityLiters: spec.fuelTankLiters,
+        cookingGasPct: nextGas,
       },
+      alertMessage: null,
       lastLogEntry: `Loaded ${item.name} aboard.`,
     };
   }
@@ -1453,8 +1699,13 @@ export function switchOrPurchaseBoat(prev: SimulationState, targetBoat: BoatId):
       ...prev.electrical,
       batteryCapacityAh: spec.batteryCapacityAh,
       batteryAh: spec.batteryCapacityAh * 0.9,
+      dryFoodDays: Math.round(spec.fridgeCapacityDays * 0.55 * 10) / 10,
+      chilledFoodDays: Math.round(spec.fridgeCapacityDays * 0.45 * 10) / 10,
       provisionsDays: spec.fridgeCapacityDays,
       waterLiters: spec.waterTankLiters * 0.9,
+      fuelCapacityLiters: spec.fuelTankLiters,
+      fuelLiters: spec.fuelTankLiters * 0.9,
+      cookingGasPct: 92,
     },
     wear: {
       mainsail: 100,

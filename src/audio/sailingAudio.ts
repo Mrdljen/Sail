@@ -12,6 +12,7 @@ export class SailingAudioEngine {
   private muted = false;
   private started = false;
   private lastWinchSoundTime = Number.NEGATIVE_INFINITY;
+  private lastCoastalCueTime = Number.NEGATIVE_INFINITY;
 
   public isMuted(): boolean {
     return this.muted;
@@ -240,6 +241,48 @@ export class SailingAudioEngine {
       gain.connect(this.masterGain);
       osc.start(now + i * 0.06);
       osc.stop(now + i * 0.06 + 0.055);
+    }
+  }
+
+  public setCoastalProximity(
+    nearShore01: number,
+    timeOfDayHours: number,
+    paused: boolean,
+  ): void {
+    if (!this.ctx || !this.masterGain || paused || this.muted || nearShore01 <= 0.15) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastCoastalCueTime < 11.5) return;
+    this.lastCoastalCueTime = now;
+
+    // Subtle distant gull cry when coast is close during daylight
+    const isDaylight = timeOfDayHours >= 6 && timeOfDayHours <= 20;
+    if (isDaylight && Math.random() < 0.62 * nearShore01) {
+      const f0 = 1520 + Math.random() * 260;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f0, now + 0.05);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.72, now + 0.28);
+      gain.gain.setValueAtTime(0.0005, now + 0.05);
+      gain.gain.linearRampToValueAtTime(0.018 * nearShore01, now + 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.34);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now + 0.05);
+      osc.stop(now + 0.36);
+    } else if (nearShore01 > 0.52) {
+      // Faint moored rigging / harbor bell chime near Riva quays
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(587.3, now + 0.08);
+      gain.gain.setValueAtTime(0.0005, now + 0.08);
+      gain.gain.linearRampToValueAtTime(0.014 * nearShore01, now + 0.1);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.75);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now + 0.08);
+      osc.stop(now + 0.78);
     }
   }
 

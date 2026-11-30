@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import {
+  advanceWindSeaState,
+  createInitialWindSeaState,
   deriveUltraOceanWeatherParams,
   evaluateOceanTierFromFrameTimes,
   N_SPECTRAL_WAVES,
@@ -14,20 +16,23 @@ import {
   type ActiveOceanTier,
   type OceanFrameStats,
   type OceanQualityPreference,
+  type WindSeaFieldState,
 } from '../sim/oceanConfig';
 import { buildSailboatModel, syncBoatVisuals, type BuiltBoat, type InteractiveAction } from './boatBuilder';
 import { createProceduralTextures, type ProceduralTextureSet } from './proceduralTextures';
 import { createIalaBuoy, placeCoastalAsset } from './coastalAssets';
+import { buildDalmatiaHarborsAndWalls } from './dalmatiaLandmarks';
 import { isWebGL2UltraWaterSupported, UltraWaterOcean } from './ultraWater';
 import { HANDCRAFTED_HUBS } from '../sim/worldHubs';
 import { archetypeForHub, createIslandGroup, portRegionForHub } from '../world/IslandWorld';
 import { islandApproachOffsetM, PASSAGE_NM_TO_WORLD_M } from '../world/navigationTerrain';
 import { islandRadiusForArchetype } from '../world/generators';
+import { createCroatiaRouteFrame, isCroatiaPassage } from '../world/croatiaCoast.js';
 import {
-  createCroatiaRouteFrame,
-  croatiaPointToScene,
-  isCroatiaPassage,
-} from '../world/croatiaCoast.js';
+  createCroatiaRouteDepthTexture,
+  createFallbackDepthTexture,
+  type RouteDepthMapResult,
+} from '../world/croatiaBathymetry';
 import { buildCroatiaTerrainData } from '../world/croatiaTerrain';
 import type {
   BoatId,
@@ -48,14 +53,16 @@ const _invBoatMat = new THREE.Matrix4();
 const _skyColor = new THREE.Color();
 const _sunColor = new THREE.Color();
 const _skyZenithColor = new THREE.Color();
-const _tradeFog = new THREE.Color(0x9bd2ea);
+const _tradeFog = new THREE.Color(0xa6d5ec);
+const _goldenFog = new THREE.Color(0xdca075);
 const _squallFog = new THREE.Color(0x283848);
 const _nightFog = new THREE.Color(0x091322);
-const _tradeZenith = new THREE.Color(0x1f5c94);
+const _tradeZenith = new THREE.Color(0x22649e);
+const _goldenZenith = new THREE.Color(0x3a6494);
 const _squallZenith = new THREE.Color(0x1a2633);
 const _nightZenith = new THREE.Color(0x040914);
-const _tradeSun = new THREE.Color(0xfff1d6);
-const _sunsetSun = new THREE.Color(0xff9f5a);
+const _tradeSun = new THREE.Color(0xfff5e2);
+const _sunsetSun = new THREE.Color(0xffab64);
 const _squallSun = new THREE.Color(0x7c8fa3);
 
 const N_WAVES = N_SPECTRAL_WAVES;
@@ -268,7 +275,7 @@ function createCroatiaLand(
       vertexColors: true,
       roughness: 0.92,
       metalness: 0.02,
-      flatShading: isSoftwareGl,
+      flatShading: false,
     });
     disposables.push(terrainGeo, terrainMat);
     const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
@@ -277,37 +284,88 @@ function createCroatiaLand(
     group.add(terrainMesh);
   }
 
-  // 3. Instanced Mediterranean pines/cypress & pale limestone karst rocks
-  const treeCount = Math.floor(data.trees.length / 5);
+  // 3. 4-species Instanced Mediterranean trees (0=Aleppo pine, 1=cypress, 2=olive, 3=maquis scrub)
+  const treeCount = Math.floor(data.trees.length / 6);
   if (treeCount > 0) {
-    const crownGeo = new THREE.ConeGeometry(2.3, 6.2, 6);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0x3b5c37, roughness: 0.94 });
-    const trunkGeo = new THREE.CylinderGeometry(0.2, 0.32, 2.8, 5);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x674f38, roughness: 0.92 });
-    disposables.push(crownGeo, crownMat, trunkGeo, trunkMat);
+    const speciesBuckets: number[][] = [[], [], [], []];
+    for (let i = 0; i < treeCount; i += 1) {
+      const sp = Math.max(0, Math.min(3, Math.round(data.trees[i * 6 + 5])));
+      speciesBuckets[sp].push(i);
+    }
 
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, treeCount);
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 3.2, 5);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x674f38, roughness: 0.92 });
+    const pineCrownGeo = new THREE.SphereGeometry(2.45, 7, 5);
+    pineCrownGeo.scale(1.32, 0.52, 1.28);
+    const cypressCrownGeo = new THREE.ConeGeometry(0.95, 7.6, 6);
+    const oliveCrownGeo = new THREE.DodecahedronGeometry(1.72, 1);
+    oliveCrownGeo.scale(1.15, 0.78, 1.1);
+    const scrubCrownGeo = new THREE.DodecahedronGeometry(1.15, 0);
+    scrubCrownGeo.scale(1.25, 0.56, 1.15);
+
+    const speciesSpecs = [
+      { geo: pineCrownGeo, baseColor: 0x355b33, trunkH: 3.1, crownLift: 4.1, hasTrunk: true },
+      { geo: cypressCrownGeo, baseColor: 0x243a25, trunkH: 1.5, crownLift: 4.5, hasTrunk: true },
+      { geo: oliveCrownGeo, baseColor: 0x6b7f55, trunkH: 1.6, crownLift: 2.3, hasTrunk: true },
+      { geo: scrubCrownGeo, baseColor: 0x52643f, trunkH: 0.4, crownLift: 0.62, hasTrunk: false },
+    ];
+    disposables.push(trunkGeo, trunkMat, pineCrownGeo, cypressCrownGeo, oliveCrownGeo, scrubCrownGeo);
+
     const m = new THREE.Matrix4();
     const p = new THREE.Vector3();
     const q = new THREE.Quaternion();
     const s = new THREE.Vector3();
-    for (let i = 0; i < treeCount; i += 1) {
-      const off = i * 5;
-      const sc = data.trees[off + 3];
-      q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, data.trees[off + 4]);
-      s.set(sc, sc, sc);
-      p.set(data.trees[off], data.trees[off + 1] + 1.2 * sc, data.trees[off + 2]);
-      m.compose(p, q, s);
-      trunks.setMatrixAt(i, m);
-      p.y += 3.6 * sc;
-      m.compose(p, q, s);
-      crowns.setMatrixAt(i, m);
+    const c = new THREE.Color();
+
+    for (let sp = 0; sp < speciesSpecs.length; sp += 1) {
+      const indices = speciesBuckets[sp];
+      if (indices.length === 0) continue;
+      const spec = speciesSpecs[sp];
+      const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93 });
+      disposables.push(crownMat);
+
+      const crowns = new THREE.InstancedMesh(spec.geo, crownMat, indices.length);
+      const trunks = spec.hasTrunk ? new THREE.InstancedMesh(trunkGeo, trunkMat, indices.length) : null;
+
+      for (let k = 0; k < indices.length; k += 1) {
+        const off = indices[k] * 6;
+        const tx = data.trees[off];
+        const ty = data.trees[off + 1];
+        const tz = data.trees[off + 2];
+        const sc = data.trees[off + 3];
+        const rot = data.trees[off + 4];
+        q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, rot);
+        if (trunks) {
+          s.set(sc, sc * (spec.trunkH / 3.2), sc);
+          p.set(tx, ty + spec.trunkH * 0.48 * sc, tz);
+          m.compose(p, q, s);
+          trunks.setMatrixAt(k, m);
+        }
+        s.set(sc, sc, sc);
+        p.set(tx, ty + spec.crownLift * sc, tz);
+        m.compose(p, q, s);
+        crowns.setMatrixAt(k, m);
+
+        c.setHex(spec.baseColor);
+        const tint = ((indices[k] * 37) % 11) * 0.014 - 0.07;
+        c.offsetHSL(tint * 0.15, tint * 0.25, tint * 0.4);
+        crowns.setColorAt(k, c);
+      }
+
+      if (trunks) {
+        trunks.instanceMatrix.needsUpdate = true;
+        trunks.computeBoundingSphere();
+        trunks.frustumCulled = false;
+        group.add(trunks);
+      }
+      crowns.instanceMatrix.needsUpdate = true;
+      if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+      crowns.computeBoundingSphere();
+      crowns.frustumCulled = false;
+      crowns.castShadow = !isSoftwareGl;
+      crowns.receiveShadow = !isSoftwareGl;
+      group.add(crowns);
     }
-    trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    trunks.frustumCulled = crowns.frustumCulled = false;
-    group.add(trunks, crowns);
   }
 
   const rockCount = Math.floor(data.rocks.length / 5);
@@ -330,181 +388,83 @@ function createCroatiaLand(
       rocks.setMatrixAt(i, m);
     }
     rocks.instanceMatrix.needsUpdate = true;
+    rocks.computeBoundingSphere();
     rocks.frustumCulled = false;
     group.add(rocks);
   }
 
-  // 4. Dalmatian limestone harbors (quay, jetty, Venetian bell-tower/beacon, terracotta townhouses)
-  const stoneMat = new THREE.MeshStandardMaterial({
-    color: 0xf0ebe0,
-    map: textures.stoneQuayTex,
-    bumpMap: textures.stoneQuayBump,
-    bumpScale: 0.06,
-    roughness: 0.88,
-  });
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0xebe4d6, roughness: 0.84 });
-  const roofMat = new THREE.MeshStandardMaterial({
-    color: 0xf4ece6,
-    map: textures.terracottaRoofTex,
-    roughness: 0.86,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x3b586e, roughness: 0.8 });
-  const beaconMat = new THREE.MeshStandardMaterial({
-    color: 0xffe8a0,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 1.3,
-  });
-  const boatHullMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
-  const boatSailMat = new THREE.MeshStandardMaterial({ color: 0xf4efe4, roughness: 0.84, side: THREE.DoubleSide });
-  disposables.push(stoneMat, wallMat, roofMat, trimMat, beaconMat, boatHullMat, boatSailMat);
+  // 4. Stylized Dalmatian stone rivas, stern-to moored yachts, suhozidi walls & 7 port monuments
+  const townPack = buildDalmatiaHarborsAndWalls(
+    data.ports,
+    data.walls,
+    totalDistanceNm * PASSAGE_NM_TO_WORLD_M,
+  );
+  disposables.push(townPack);
+  group.add(townPack.group);
 
-  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-  const roofGeo = new THREE.ConeGeometry(0.8, 0.5, 4);
-  const towerGeo = new THREE.CylinderGeometry(1.1, 1.5, 14, 8);
-  const beaconGeo = new THREE.SphereGeometry(1.05, 8, 6);
-  const smallHullGeo = new THREE.BoxGeometry(6.8, 0.9, 2.2);
-  const smallMastGeo = new THREE.CylinderGeometry(0.07, 0.1, 7.6, 5);
-  const smallSailGeo = new THREE.PlaneGeometry(3.4, 4.9);
-  disposables.push(boxGeo, roofGeo, towerGeo, beaconGeo, smallHullGeo, smallMastGeo, smallSailGeo);
-
+  // 5. CC0 Kenney Adriatic quay props & IALA channel buoys placed clear of stern-to yachts
+  const isDisposed = () => disposed;
   for (const port of data.ports) {
-    const portOrigin = new THREE.Group();
-    portOrigin.position.set(port.shoreX, 0, port.shoreZ);
-    portOrigin.rotation.y = port.yawRad;
-
-    // Riva waterfront promenade + stone pier extending 20 m toward open channel (staying >=50m clear of spawn)
-    const riva = new THREE.Mesh(boxGeo, stoneMat);
-    riva.scale.set(9, 2.0, 44);
-    riva.position.set(-2, 1.0, 0);
-    portOrigin.add(riva);
-
-    const pier = new THREE.Mesh(boxGeo, stoneMat);
-    pier.scale.set(20, 1.6, 5.5);
-    pier.position.set(10, 0.8, 0);
-    portOrigin.add(pier);
-
-    const breakwater = new THREE.Mesh(boxGeo, stoneMat);
-    breakwater.scale.set(14, 2.1, 4.2);
-    breakwater.position.set(12, 1.05, -14);
-    portOrigin.add(breakwater);
-
-    // Venetian stone harbor tower & beacon on breakwater head
-    const tower = new THREE.Mesh(towerGeo, wallMat);
-    tower.position.set(17, 7.2, -14);
-    const beacon = new THREE.Mesh(beaconGeo, beaconMat);
-    beacon.position.set(17, 14.8, -14);
-    portOrigin.add(tower, beacon);
-
-    // Terracotta-roofed Dalmatian limestone old-town houses rising behind the riva
-    for (let i = 0; i < 7; i += 1) {
-      const row = i % 2;
-      const col = Math.floor(i / 2);
-      const hx = -9 - row * 9;
-      const hz = (col - 1.5) * 11 + (row * 4 - 2);
-      const hw = 6.2 + (i % 3) * 1.1;
-      const hd = 6.0 + ((i + 1) % 3) * 0.9;
-      const hh = 5.2 + (i % 3) * 2.2;
-      const house = new THREE.Mesh(boxGeo, wallMat);
-      house.scale.set(hw, hh, hd);
-      house.position.set(hx, hh * 0.5 + 1.2, hz);
-      const roof = new THREE.Mesh(roofGeo, roofMat);
-      roof.scale.set(hw, 3.0, hd);
-      roof.position.set(hx, hh + 1.9, hz);
-      roof.rotation.y = Math.PI * 0.25;
-      portOrigin.add(house, roof);
+    if (
+      Math.abs(port.shoreZ) > 3900 ||
+      port.shoreX < -2500 ||
+      port.shoreX > totalDistanceNm * PASSAGE_NM_TO_WORLD_M + 2500
+    ) {
+      continue;
     }
+    const portProps = new THREE.Group();
+    portProps.position.set(port.shoreX, 0, port.shoreZ);
+    portProps.rotation.y = port.yawRad;
 
-    // Two small local sailboats moored alongside the stone pier
-    for (let b = 0; b < 2; b += 1) {
-      const zb = b === 0 ? 7.5 : -6.8;
-      const xb = 12 + b * 4;
-      const hull = new THREE.Mesh(smallHullGeo, boatHullMat);
-      hull.position.set(xb, 0.35, zb);
-      const mast = new THREE.Mesh(smallMastGeo, trimMat);
-      mast.position.set(xb, 4.2, zb);
-      const sail = new THREE.Mesh(smallSailGeo, boatSailMat);
-      sail.position.set(xb, 4.2, zb + 1.2);
-      portOrigin.add(hull, mast, sail);
-    }
-
-    // CC0 Kenney Adriatic waterfront props & IALA channel buoys (strictly inside coastClearanceM >= 75m)
-    const isDisposed = () => disposed;
-    placeCoastalAsset(portOrigin, 'lighthouse-tower', {
-      x: 15,
-      y: 1.9,
-      z: 14,
+    placeCoastalAsset(portProps, 'lighthouse-tower', {
+      x: 25,
+      y: 1.4,
+      z: -40,
       targetHeightM: 12.5,
       rotY: 0,
       isSoftwareGl,
       isDisposed,
     });
-    placeCoastalAsset(portOrigin, 'wooden-dock', {
-      x: 20,
-      y: 0.25,
-      z: 5.5,
-      targetHeightM: 2.1,
-      rotY: Math.PI * 0.5,
-      isSoftwareGl,
-      isDisposed,
-    });
-    placeCoastalAsset(portOrigin, 'harbor-roof', {
-      x: -2,
+    placeCoastalAsset(portProps, 'lantern', {
+      x: 4.5,
       y: 2.0,
-      z: -14,
-      targetHeightM: 5.0,
-      rotY: 0,
-      isSoftwareGl,
-      isDisposed,
-    });
-    placeCoastalAsset(portOrigin, 'rowboat', {
-      x: 13,
-      y: 0.1,
-      z: -6.5,
-      targetHeightM: 1.45,
-      rotY: 0.5,
-      isSoftwareGl,
-      isDisposed,
-    });
-    placeCoastalAsset(portOrigin, 'lantern', {
-      x: 17,
-      y: 1.6,
-      z: 2.0,
+      z: -31,
       targetHeightM: 3.2,
       rotY: 0,
       isSoftwareGl,
       isDisposed,
     });
-    placeCoastalAsset(portOrigin, 'barrel', {
-      x: 0.5,
+    placeCoastalAsset(portProps, 'lantern', {
+      x: 4.5,
       y: 2.0,
-      z: -6,
-      targetHeightM: 1.35,
+      z: 33,
+      targetHeightM: 3.2,
+      rotY: 0,
+      isSoftwareGl,
+      isDisposed,
+    });
+    placeCoastalAsset(portProps, 'barrel', {
+      x: -2.0,
+      y: 2.0,
+      z: -32,
+      targetHeightM: 1.3,
       rotY: 0.3,
       isSoftwareGl,
       isDisposed,
     });
-    placeCoastalAsset(portOrigin, 'crate', {
-      x: 1.5,
+    placeCoastalAsset(portProps, 'crate', {
+      x: -1.0,
       y: 2.0,
-      z: -4.4,
-      targetHeightM: 1.25,
+      z: -30.4,
+      targetHeightM: 1.2,
       rotY: -0.2,
       isSoftwareGl,
       isDisposed,
     });
-    placeCoastalAsset(portOrigin, 'pine-tree', {
-      x: -11,
-      y: 1.4,
-      z: 18,
-      targetHeightM: 8.6,
-      rotY: 1.1,
-      isSoftwareGl,
-      isDisposed,
-    });
-    placeCoastalAsset(portOrigin, 'coastal-rocks', {
-      x: 3,
-      y: 0.1,
-      z: 19,
+    placeCoastalAsset(portProps, 'coastal-rocks', {
+      x: 10,
+      y: 0.05,
+      z: 48,
       targetHeightM: 2.8,
       rotY: 0.8,
       isSoftwareGl,
@@ -512,12 +472,12 @@ function createCroatiaLand(
     });
 
     const portBuoy = createIalaBuoy('port', isSoftwareGl, disposables);
-    portBuoy.position.set(28, 0, -18);
+    portBuoy.position.set(36, 0, -24);
     const stbdBuoy = createIalaBuoy('starboard', isSoftwareGl, disposables);
-    stbdBuoy.position.set(28, 0, 18);
-    portOrigin.add(portBuoy, stbdBuoy);
+    stbdBuoy.position.set(36, 0, 24);
+    portProps.add(portBuoy, stbdBuoy);
 
-    group.add(portOrigin);
+    group.add(portProps);
   }
 
   return {
@@ -546,6 +506,13 @@ export class SailingSceneController {
   private destinationIsland: ReturnType<typeof createIslandGroup>;
   private croatiaCoast: ReturnType<typeof createCroatiaLand> | null = null;
   private croatiaCoastRouteKey = '';
+  private croatiaRouteFrame: ReturnType<typeof createCroatiaRouteFrame> | null = null;
+  private worldOffsetOut = { x: 0, z: 0 };
+  private routeDepthMap: RouteDepthMapResult;
+  private windSeaState: WindSeaFieldState;
+  private prevWorldOffsetX = 0;
+  private prevWorldOffsetZ = 0;
+  private offsetInitialized = false;
   private departureHubId: string;
   private destinationHubId: string;
   private harborVessels: Array<ReturnType<typeof createDistantVessel>>;
@@ -571,6 +538,14 @@ export class SailingSceneController {
     uWaveHeight: { value: 1.1 },
     uOffset: { value: new THREE.Vector2(0, 0) },
     uWindDir: { value: new THREE.Vector2(Math.cos(SPECTRAL_WIND_ANGLE), Math.sin(SPECTRAL_WIND_ANGLE)) },
+    uWindSeaRot: { value: new THREE.Vector4(1, 0, 0, 1) },
+    uWindSeaTravel: { value: new THREE.Vector2(0, 0) },
+    uWindSeaGain: { value: 1.0 },
+    uDepthMap: { value: null as THREE.Texture | null },
+    uDepthBounds: { value: new THREE.Vector4(-5000, -5000, 1 / 10000, 1 / 10000) },
+    uRouteOriginXZ: { value: new THREE.Vector2(0, 0) },
+    uRouteRot: { value: new THREE.Vector2(1, 0) },
+    uCabinMode: { value: 0 },
     uShoalMix: { value: 0.4 },
     uSquallMix: { value: 0.2 },
     uSunDir: { value: new THREE.Vector3(0.4, 0.65, -0.5).normalize() },
@@ -690,10 +665,15 @@ export class SailingSceneController {
     scene.add(sunLight);
     this.sunLight = sunLight;
 
-    // Procedural textures & initial boat
+    // Procedural textures, depth map, wind-sea state & initial boat
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(maxAniso);
     const initialState = callbacks.getState();
+    this.windSeaState = createInitialWindSeaState(
+      initialState.weather.trueWindDirDeg,
+      initialState.weather.trueWindSpeedKts,
+    );
+    this.routeDepthMap = createFallbackDepthTexture();
     this.textures.updateCabinInstruments(initialState);
     this.currentBoatId = initialState.boatId;
     this.currentExteriorModelId = initialState.exteriorModelId;
@@ -702,6 +682,9 @@ export class SailingSceneController {
       this.textures,
       this.isSoftwareGl,
       this.currentExteriorModelId,
+    );
+    this.boat.setViewMode(
+      callbacks.getScreenState() === 'playing' ? callbacks.getCameraMode() : 'third-person',
     );
     scene.add(this.boat.root);
 
@@ -718,12 +701,22 @@ export class SailingSceneController {
     const uniforms = this.oceanUniforms;
     uniforms.uDetailMap.value = this.textures.oceanNormalTex;
     uniforms.uFoamMap.value = this.textures.oceanFoamTex;
+    uniforms.uDepthMap.value = this.routeDepthMap.texture;
+    uniforms.uDepthBounds.value.copy(this.routeDepthMap.bounds);
 
     oceanMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = uniforms.uTime;
       shader.uniforms.uWaveHeight = uniforms.uWaveHeight;
       shader.uniforms.uOffset = uniforms.uOffset;
       shader.uniforms.uWindDir = uniforms.uWindDir;
+      shader.uniforms.uWindSeaRot = uniforms.uWindSeaRot;
+      shader.uniforms.uWindSeaTravel = uniforms.uWindSeaTravel;
+      shader.uniforms.uWindSeaGain = uniforms.uWindSeaGain;
+      shader.uniforms.uDepthMap = uniforms.uDepthMap;
+      shader.uniforms.uDepthBounds = uniforms.uDepthBounds;
+      shader.uniforms.uRouteOriginXZ = uniforms.uRouteOriginXZ;
+      shader.uniforms.uRouteRot = uniforms.uRouteRot;
+      shader.uniforms.uCabinMode = uniforms.uCabinMode;
       shader.uniforms.uShoalMix = uniforms.uShoalMix;
       shader.uniforms.uSquallMix = uniforms.uSquallMix;
       shader.uniforms.uSunDir = uniforms.uSunDir;
@@ -742,6 +735,9 @@ export class SailingSceneController {
         uniform float uTime;
         uniform float uWaveHeight;
         uniform vec2 uOffset;
+        uniform vec4 uWindSeaRot;
+        uniform vec2 uWindSeaTravel;
+        uniform float uWindSeaGain;
         uniform vec4 uWaveA[N_WAVES];
         uniform vec4 uWaveB[N_WAVES];
         const float REF_HEIGHT = ${REF_HEIGHT.toFixed(6)};
@@ -757,6 +753,10 @@ export class SailingSceneController {
         `
         #include <begin_vertex>
         vec2 wp = transformed.xz + uOffset;
+        vec2 wpWind = vec2(
+          transformed.x * uWindSeaRot.x + transformed.z * uWindSeaRot.y,
+          transformed.x * uWindSeaRot.z + transformed.z * uWindSeaRot.w
+        ) + uWindSeaTravel;
         float distCam = length(transformed.xz);
         float farAtten = 1.0 - smoothstep(260.0, 960.0, distCam) * 0.78;
         float chopAtten = 1.0 - smoothstep(95.0, 380.0, distCam) * 0.72;
@@ -766,14 +766,20 @@ export class SailingSceneController {
         vec3 tx = vec3(1.0, 0.0, 0.0);
         vec3 tz = vec3(0.0, 0.0, 1.0);
         for (int i = 0; i < N_WAVES; i++) {
-          vec2 d = uWaveA[i].xy;
+          vec2 dRaw = uWaveA[i].xy;
           float k = uWaveA[i].z;
           float cSpd = uWaveA[i].w;
-          float a = uWaveB[i].x * waveScale;
+          bool isWind = uWaveB[i].w > 0.5;
+          float a = uWaveB[i].x * waveScale * (isWind ? uWindSeaGain : 1.0);
           float st = uWaveB[i].y * chopAtten;
           float ph0 = uWaveB[i].z;
 
-          float ph = k * dot(d, wp) - cSpd * uTime + ph0;
+          vec2 d = isWind
+            ? vec2(dRaw.x * uWindSeaRot.x - dRaw.y * uWindSeaRot.y, dRaw.x * uWindSeaRot.y + dRaw.y * uWindSeaRot.x)
+            : dRaw;
+          float ph = isWind
+            ? k * dot(dRaw, wpWind) - cSpd * uTime + ph0
+            : k * dot(dRaw, wp) - cSpd * uTime + ph0;
           float s = sin(ph);
           float c = cos(ph);
           float qa = st * a;
@@ -799,6 +805,11 @@ export class SailingSceneController {
         uniform float uTime;
         uniform float uWaveHeight;
         uniform vec2 uWindDir;
+        uniform sampler2D uDepthMap;
+        uniform vec4 uDepthBounds;
+        uniform vec2 uRouteOriginXZ;
+        uniform vec2 uRouteRot;
+        uniform float uCabinMode;
         uniform float uShoalMix;
         uniform float uSquallMix;
         uniform vec3 uSunDir;
@@ -846,11 +857,21 @@ export class SailingSceneController {
         '#include <color_fragment>',
         `
         #include <color_fragment>
-        // Per-pixel dry hull interior exclusion: strictly inside recessed cabin & cockpit soles (inside outer hull skin)
+        // Per-pixel dry hull interior exclusion: standalone procedural cabin room or exterior recessed cockpit
         vec3 bPos = (uBoatInvMatrix * vec4(vWorldPos, 1.0)).xyz;
         float bt = bPos.z / max(1.0, uBoatHull.x) + 0.5;
         float hullHw = glslHullHalfWidth(bt, uBoatHull.y);
-        if (
+        if (uCabinMode > 0.5) {
+          if (
+            abs(bPos.x) < 1.31 &&
+            bPos.z > -2.34 &&
+            bPos.z < 1.76 &&
+            bPos.y < 0.95 &&
+            bPos.y > -0.35
+          ) {
+            discard;
+          }
+        } else if (
           bt > 0.25 && bt < 0.85 &&
           abs(bPos.x) < hullHw * 0.36 &&
           bPos.y < 0.25 * uBoatHull.z &&
@@ -874,17 +895,31 @@ export class SailingSceneController {
         float sunElev = smoothstep(-0.04, 0.22, Lw.y);
         float rFar = smoothstep(55.0, 620.0, camDist);
 
-        // Deep pelagic cobalt vs sunlit coastal turquoise depth gradient
-        vec3 deepCobalt = vec3(0.008, 0.048, 0.135);
-        vec3 midPelagic = vec3(0.014, 0.125, 0.235);
-        vec3 coastalTurquoise = vec3(0.028, 0.305, 0.355);
-        vec3 waterCol = mix(deepCobalt, midPelagic, vWaveCrest * 0.55);
-        waterCol = mix(waterCol, coastalTurquoise, uShoalMix * 0.62);
+        // Deep pelagic cobalt (#0a3f66) -> EMODnet Dalmatian bay turquoise (#46c6c0)
+        vec2 dXZ = vWorldPos.xz - uRouteOriginXZ;
+        vec2 routeXZ = vec2(
+          dXZ.x * uRouteRot.x - dXZ.y * uRouteRot.y,
+          dXZ.x * uRouteRot.y + dXZ.y * uRouteRot.x
+        );
+        vec2 depthUv = (routeXZ - uDepthBounds.xy) * uDepthBounds.zw;
+        vec4 dSample = texture2D(uDepthMap, clamp(depthUv, 0.0, 1.0));
+        float inMap = step(0.0, depthUv.x) * step(depthUv.x, 1.0) * step(0.0, depthUv.y) * step(depthUv.y, 1.0);
+        float localShoal = mix(
+          uShoalMix,
+          clamp((1.0 - dSample.r * 1.45) * 0.65 + dSample.g * 0.55, 0.0, 1.0),
+          dSample.b * inMap
+        );
+
+        vec3 deepCobalt = vec3(0.005, 0.049, 0.133);
+        vec3 midPelagic = vec3(0.012, 0.175, 0.285);
+        vec3 coastalTurquoise = vec3(0.061, 0.545, 0.515);
+        vec3 waterCol = mix(deepCobalt, midPelagic, clamp(vWaveCrest * 0.35 + localShoal * 0.72, 0.0, 1.0));
+        waterCol = mix(waterCol, coastalTurquoise, smoothstep(0.38, 0.98, localShoal) * 0.85);
 
         // Back-lit subsurface crest translucency (WaterThreeJS SSS pattern)
         float backLit = pow(max(dot(Vw, -Lw), 0.0), 3.4) * 0.68 + 0.24;
         float crestThin = smoothstep(0.44, 0.96, vWaveCrest) * max(Nworld.y, 0.0);
-        vec3 sssCol = mix(vec3(0.025, 0.32, 0.38), vec3(0.095, 0.55, 0.50), uShoalMix * 0.75);
+        vec3 sssCol = mix(vec3(0.025, 0.32, 0.38), vec3(0.095, 0.55, 0.50), localShoal * 0.78);
         waterCol += sssCol * backLit * crestThin * (0.45 + 0.65 * sunElev) * (1.0 - uSquallMix * 0.55);
 
         // Schlick Fresnel sky reflection with distance smoothing
@@ -1200,6 +1235,27 @@ export class SailingSceneController {
     this.renderer.setSize(w, h);
   };
 
+  private computeWorldOffsetXZ(state: SimulationState, out: { x: number; z: number }): void {
+    const nmToM = PASSAGE_NM_TO_WORLD_M;
+    const rf = this.croatiaRouteFrame;
+    if (rf && isCroatiaPassage(state.passage.fromHubId, state.passage.toHubId)) {
+      out.x = (state.passage.xNm * rf.forward.east + state.passage.zNm * rf.left.east) * nmToM;
+      out.z = -(state.passage.xNm * rf.forward.north + state.passage.zNm * rf.left.north) * nmToM;
+      return;
+    }
+    out.x = state.passage.xNm * nmToM;
+    out.z = state.passage.zNm * nmToM;
+  }
+
+  private isObjectVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+
   private raycastInteractables(clientX: number, clientY: number): { action: InteractiveAction; label: string } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
@@ -1209,7 +1265,10 @@ export class SailingSceneController {
     this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const meshes = this.boat.interactables.map((i) => i.mesh);
+    const meshes = this.boat.interactables
+      .map((i) => i.mesh)
+      .filter((m) => this.isObjectVisible(m));
+    if (meshes.length === 0) return null;
     const hits = this.raycaster.intersectObjects(meshes, true);
     if (hits.length === 0) return null;
 
@@ -1242,6 +1301,9 @@ export class SailingSceneController {
       this.textures,
       this.isSoftwareGl,
       this.currentExteriorModelId,
+    );
+    this.boat.setViewMode(
+      this.callbacks.getScreenState() === 'playing' ? this.callbacks.getCameraMode() : 'third-person',
     );
     this.scene.add(this.boat.root);
   }
@@ -1294,49 +1356,85 @@ export class SailingSceneController {
     const theta = THREE.MathUtils.degToRad(azimuthDeg);
     _v1.setFromSphericalCoords(1, phi, theta);
 
+    const goldenHour = daylight > 0.02 && daylight < 0.42 ? 1 - daylight / 0.42 : 0;
     const skyUniforms = this.sky.material.uniforms;
     skyUniforms['sunPosition'].value.copy(_v1);
-    skyUniforms['turbidity'].value = THREE.MathUtils.lerp(1.8, 9.5, squallMix);
-    skyUniforms['rayleigh'].value = THREE.MathUtils.lerp(2.2, 0.52, squallMix);
-    skyUniforms['mieCoefficient'].value = THREE.MathUtils.lerp(0.0022, 0.006, squallMix);
-    skyUniforms['mieDirectionalG'].value = 0.72;
+    skyUniforms['turbidity'].value = THREE.MathUtils.lerp(2.6, 9.5, squallMix) + goldenHour * 1.6;
+    skyUniforms['rayleigh'].value = THREE.MathUtils.lerp(2.05, 0.52, squallMix);
+    skyUniforms['mieCoefficient'].value = THREE.MathUtils.lerp(0.0028, 0.0065, squallMix) + goldenHour * 0.0018;
+    skyUniforms['mieDirectionalG'].value = 0.74;
 
     // Toggle Sky vs Starfield at night
     const nightWeight = THREE.MathUtils.clamp((0.22 - daylight) / 0.22, 0, 1);
     this.sky.visible = nightWeight < 0.96;
     this.starfield.material.opacity = nightWeight * (1 - squallMix * 0.85) * 0.9;
 
-    // Fog & Light Temperature matched to Sky & Weather
-    _skyColor.copy(_tradeFog).lerp(_squallFog, squallMix * 0.92);
+    // Dalmatian light & distance haze: bleached summer noon + warm low-sun stone glow
+    _skyColor.copy(_tradeFog).lerp(_goldenFog, goldenHour * 0.65).lerp(_squallFog, squallMix * 0.92);
     if (daylight < 0.35) {
       _skyColor.lerp(_nightFog, (0.35 - daylight) * 2.5);
     }
     (this.scene.background as THREE.Color).copy(_skyColor);
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(_skyColor);
-      this.scene.fog.density = 0.00052 + squallMix * 0.0024;
+      this.scene.fog.density = 0.00042 + goldenHour * 0.00018 + squallMix * 0.0024;
     }
 
-    const goldenHour = daylight > 0.02 && daylight < 0.35 ? 1 - daylight / 0.35 : 0;
-    _sunColor.copy(_tradeSun).lerp(_sunsetSun, goldenHour * 0.75).lerp(_squallSun, squallMix);
+    _sunColor.copy(_tradeSun).lerp(_sunsetSun, goldenHour * 0.85).lerp(_squallSun, squallMix);
     this.sunLight.color.copy(_sunColor);
     this.sunLight.position.copy(_v1).multiplyScalar(90);
-    this.sunLight.intensity = (0.45 + daylight * 2.4) * (1 - squallMix * 0.48);
-    this.hemiLight.intensity = 0.45 + daylight * 0.75;
-    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(0.52, 0.42, squallMix * 0.65 + nightWeight * 0.35);
+    this.sunLight.intensity = (0.5 + daylight * 2.55) * (1 - squallMix * 0.48);
+    this.hemiLight.intensity = 0.48 + daylight * 0.78;
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(
+      0.54 + goldenHour * 0.05,
+      0.42,
+      squallMix * 0.65 + nightWeight * 0.35,
+    );
 
-    // Ocean wave uniforms + depth coastal shoal color + sky reflection colors + boat hull exclusion
+    // Ocean wave uniforms + EMODnet bathymetry depth map + boat hull exclusion
+    const isCroatia = this.croatiaCoast !== null;
+    this.computeWorldOffsetXZ(state, this.worldOffsetOut);
+    const worldOffsetX = this.worldOffsetOut.x;
+    const worldOffsetZ = this.worldOffsetOut.z;
     const shoalMix = THREE.MathUtils.clamp(1 - (state.passage.depthM - 4) / 36, 0, 1);
     const windRad = THREE.MathUtils.degToRad(state.weather.trueWindDirDeg);
     this.oceanUniforms.uTime.value = this.elapsedSec;
     this.oceanUniforms.uWaveHeight.value = state.weather.waveHeightM;
-    this.oceanUniforms.uOffset.value.set(state.passage.xNm * 60, state.passage.zNm * 60);
-    this.oceanUniforms.uWindDir.value.set(Math.sin(windRad), -Math.cos(windRad));
+    this.oceanUniforms.uOffset.value.set(worldOffsetX, worldOffsetZ);
+    // Downwind flow direction (wind blowing FROM trueWindDirDeg travels TOWARD (-sin, +cos) in +X East / +Z South)
+    this.oceanUniforms.uWindDir.value.set(-Math.sin(windRad), Math.cos(windRad));
+    this.oceanUniforms.uWindSeaRot.value.set(
+      this.windSeaState.windSeaCos,
+      this.windSeaState.windSeaSin,
+      -this.windSeaState.windSeaSin,
+      this.windSeaState.windSeaCos,
+    );
+    this.oceanUniforms.uWindSeaTravel.value.set(
+      this.windSeaState.windSeaTravelU,
+      this.windSeaState.windSeaTravelV,
+    );
+    this.oceanUniforms.uWindSeaGain.value = this.windSeaState.windSeaGain;
+    this.oceanUniforms.uRouteOriginXZ.value.set(
+      isCroatia ? -worldOffsetX : 0,
+      isCroatia ? -worldOffsetZ : 0,
+    );
+    this.oceanUniforms.uRouteRot.value.set(
+      isCroatia && this.croatiaRouteFrame ? this.croatiaRouteFrame.forward.east : 1,
+      isCroatia && this.croatiaRouteFrame ? this.croatiaRouteFrame.forward.north : 0,
+    );
+    this.oceanUniforms.uCabinMode.value =
+      this.callbacks.getScreenState() === 'playing' &&
+      this.callbacks.getCameraMode() === 'first-person-cabin'
+        ? 1
+        : 0;
     this.oceanUniforms.uShoalMix.value = shoalMix;
     this.oceanUniforms.uSquallMix.value = squallMix;
     this.oceanUniforms.uSunDir.value.copy(_v1).normalize();
     this.oceanUniforms.uSkyHorizon.value.copy(_skyColor);
-    _skyZenithColor.copy(_tradeZenith).lerp(_squallZenith, squallMix * 0.92);
+    _skyZenithColor
+      .copy(_tradeZenith)
+      .lerp(_goldenZenith, goldenHour * 0.55)
+      .lerp(_squallZenith, squallMix * 0.92);
     if (daylight < 0.35) {
       _skyZenithColor.lerp(_nightZenith, (0.35 - daylight) * 2.5);
     }
@@ -1351,7 +1449,7 @@ export class SailingSceneController {
       this.boat.hullScaleFactor,
     );
 
-    // Position Departure & Destination Islands + Distant Harbor Vessels
+    // Position Departure & Destination Islands + Distant Channel Vessels
     const nmToM = PASSAGE_NM_TO_WORLD_M;
     const departureArchetype = archetypeForHub(departureHub);
     const destinationArchetype = archetypeForHub(destinationHub);
@@ -1378,31 +1476,49 @@ export class SailingSceneController {
     else this.destinationIsland.group.visible = false;
 
     if (this.croatiaCoast) {
-      this.croatiaCoast.group.position.set(
-        -state.passage.xNm * nmToM,
-        0,
-        state.passage.zNm * nmToM,
-      );
+      this.croatiaCoast.group.position.set(-worldOffsetX, 0, -worldOffsetZ);
     }
 
-    // Two distant harbor vessels gently cruising/tacking near departure & destination coves
+    // Two distant harbor/channel vessels gently tacking off the bow/beam
     const v0 = this.harborVessels[0].group;
-    v0.position.set(
-      depX + islandRadiusForArchetype(departureArchetype) + 42 + Math.sin(this.elapsedSec * 0.08) * 35,
-      0,
-      depZ + 45,
-    );
-    v0.rotation.y = Math.cos(this.elapsedSec * 0.08) * 0.6 + 0.8;
-    v0.visible = this.departureIsland.group.visible;
-
     const v1 = this.harborVessels[1].group;
-    v1.position.set(
-      destX - islandRadiusForArchetype(destinationArchetype) - 42,
-      0,
-      destZ + 45 + Math.cos(this.elapsedSec * 0.07) * 32,
-    );
-    v1.rotation.y = -0.7;
-    v1.visible = this.destinationIsland.group.visible;
+    if (isCroatia && this.croatiaRouteFrame) {
+      const fE = this.croatiaRouteFrame.forward.east;
+      const fN = this.croatiaRouteFrame.forward.north;
+      const routePhi = Math.atan2(fN, fE);
+      const fwdX = fE;
+      const fwdZ = -fN;
+      const leftX = -fN;
+      const leftZ = -fE;
+
+      const along0 = 190 + Math.sin(this.elapsedSec * 0.045) * 85;
+      const cross0 = 145 - Math.cos(this.elapsedSec * 0.045) * 28;
+      v0.position.set(fwdX * along0 + leftX * cross0, 0, fwdZ * along0 + leftZ * cross0);
+      v0.rotation.y = routePhi + Math.cos(this.elapsedSec * 0.045) * 0.35 + 1.45;
+      v0.visible = true;
+
+      const along1 = 360 + Math.cos(this.elapsedSec * 0.038) * 95;
+      const cross1 = -175 - Math.sin(this.elapsedSec * 0.038) * 30;
+      v1.position.set(fwdX * along1 + leftX * cross1, 0, fwdZ * along1 + leftZ * cross1);
+      v1.rotation.y = routePhi - Math.sin(this.elapsedSec * 0.038) * 0.35 - 1.55;
+      v1.visible = true;
+    } else {
+      v0.position.set(
+        depX + islandRadiusForArchetype(departureArchetype) + 42 + Math.sin(this.elapsedSec * 0.08) * 35,
+        0,
+        depZ + 45,
+      );
+      v0.rotation.y = Math.cos(this.elapsedSec * 0.08) * 0.6 + 0.8;
+      v0.visible = this.departureIsland.group.visible;
+
+      v1.position.set(
+        destX - islandRadiusForArchetype(destinationArchetype) - 42,
+        0,
+        destZ + 45 + Math.cos(this.elapsedSec * 0.07) * 32,
+      );
+      v1.rotation.y = -0.7;
+      v1.visible = this.destinationIsland.group.visible;
+    }
   }
 
   private updateCroatiaCoast(
@@ -1420,8 +1536,16 @@ export class SailingSceneController {
         this.croatiaCoast.dispose();
         this.croatiaCoast = null;
       }
+      this.croatiaRouteFrame = null;
+      this.routeDepthMap.texture.dispose();
       this.croatiaCoastRouteKey = routeKey;
       if (enabled) {
+        const frame = createCroatiaRouteFrame(
+          departureHub,
+          destinationHub,
+          state.passage.totalDistanceNm,
+        );
+        this.croatiaRouteFrame = frame;
         this.croatiaCoast = createCroatiaLand(
           departureHub,
           destinationHub,
@@ -1429,17 +1553,29 @@ export class SailingSceneController {
           this.isSoftwareGl,
           this.textures,
         );
+        this.croatiaCoast.group.rotation.y = Math.atan2(frame.forward.north, frame.forward.east);
         this.scene.add(this.croatiaCoast.group);
+        this.routeDepthMap = createCroatiaRouteDepthTexture(
+          departureHub,
+          destinationHub,
+          state.passage.totalDistanceNm,
+          PASSAGE_NM_TO_WORLD_M,
+        );
+      } else {
+        this.routeDepthMap = createFallbackDepthTexture();
       }
+      this.oceanUniforms.uDepthMap.value = this.routeDepthMap.texture;
+      this.oceanUniforms.uDepthBounds.value.copy(this.routeDepthMap.bounds);
     }
     const hideProceduralIslands = this.croatiaCoast !== null;
     this.departureIsland.group.visible = !hideProceduralIslands;
     this.destinationIsland.group.visible = !hideProceduralIslands;
     if (this.croatiaCoast) {
+      this.computeWorldOffsetXZ(state, this.worldOffsetOut);
       this.croatiaCoast.group.position.set(
-        -state.passage.xNm * PASSAGE_NM_TO_WORLD_M,
+        -this.worldOffsetOut.x,
         0,
-        state.passage.zNm * PASSAGE_NM_TO_WORLD_M,
+        -this.worldOffsetOut.z,
       );
     }
   }
@@ -1458,10 +1594,11 @@ export class SailingSceneController {
       this.wakeLife[idx] = 1.0;
     }
 
-    const driftSpeed = state.boatSpeedKts * 0.52;
+    const driftSpeed = state.boatSpeedKts * 0.514444;
     const waveScale = THREE.MathUtils.clamp(state.weather.waveHeightM, 0.25, 3.6) * 0.48;
-    const offX = state.passage.xNm * 60;
-    const offZ = state.passage.zNm * 60;
+    this.computeWorldOffsetXZ(state, this.worldOffsetOut);
+    const offX = this.worldOffsetOut.x;
+    const offZ = this.worldOffsetOut.z;
     for (let i = 0; i < 42; i++) {
       if (this.wakeLife[i] > 0) {
         this.wakeLife[i] = Math.max(0, this.wakeLife[i] - dt * 0.45);
@@ -1469,7 +1606,8 @@ export class SailingSceneController {
         this.wakePos[i * 3 + 2] += Math.cos(hRad) * driftSpeed * dt;
         const wx = this.wakePos[i * 3];
         const wz = this.wakePos[i * 3 + 2];
-        const wy = sampleSpectralHeight(offX + wx, offZ + wz, this.elapsedSec, waveScale) + 0.07;
+        const wy =
+          sampleSpectralHeight(wx, wz, offX, offZ, this.elapsedSec, waveScale, this.windSeaState) + 0.07;
         const s = (1.3 - this.wakeLife[i] * 0.65) * 1.15;
         _mat4.makeTranslation(wx, wy, wz);
         _mat4.scale(_v1.set(s * this.wakeLife[i], 1, s * this.wakeLife[i]));
@@ -1557,6 +1695,7 @@ export class SailingSceneController {
   private updateCamera(camDt: number, state: SimulationState): void {
     const screen = this.callbacks.getScreenState();
     const mode = this.callbacks.getCameraMode();
+    this.boat.setViewMode(screen === 'playing' ? mode : 'third-person');
     const camKey = `${screen}:${mode}`;
     const modeChanged = camKey !== this.lastCamKey;
     if (modeChanged) {
@@ -1771,13 +1910,41 @@ export class SailingSceneController {
 
       const state = this.callbacks.getState();
       this.swapBoatIfNeeded(state);
+      const isCroatiaActive = isCroatiaPassage(state.passage.fromHubId, state.passage.toHubId);
+      if (isCroatiaActive && !this.croatiaRouteFrame) {
+        const dep = HANDCRAFTED_HUBS.find((h) => h.id === state.passage.fromHubId) ?? HANDCRAFTED_HUBS[0];
+        const dst = HANDCRAFTED_HUBS.find((h) => h.id === state.passage.toHubId) ?? HANDCRAFTED_HUBS[1];
+        this.updateCroatiaCoast(state, dep, dst);
+      }
+      this.computeWorldOffsetXZ(state, this.worldOffsetOut);
+      const worldOffsetX = this.worldOffsetOut.x;
+      const worldOffsetZ = this.worldOffsetOut.z;
+      if (!this.offsetInitialized) {
+        this.prevWorldOffsetX = worldOffsetX;
+        this.prevWorldOffsetZ = worldOffsetZ;
+        this.offsetInitialized = true;
+      }
+      const deltaOffsetX = worldOffsetX - this.prevWorldOffsetX;
+      const deltaOffsetZ = worldOffsetZ - this.prevWorldOffsetZ;
+      this.prevWorldOffsetX = worldOffsetX;
+      this.prevWorldOffsetZ = worldOffsetZ;
+      this.windSeaState = advanceWindSeaState(
+        this.windSeaState,
+        state.weather.trueWindDirDeg,
+        state.weather.trueWindSpeedKts,
+        deltaOffsetX,
+        deltaOffsetZ,
+        dt,
+      );
+
       const rawMotion = sampleGerstnerMotion(
         this.elapsedSec,
-        state.passage.xNm * 60,
-        state.passage.zNm * 60,
+        worldOffsetX,
+        worldOffsetZ,
         state.weather.waveHeightM,
         state.headingDeg,
         this.boat.hullLengthM * 0.42,
+        this.windSeaState,
       );
       this.smoothedHeave = THREE.MathUtils.damp(this.smoothedHeave, rawMotion.heaveM, 4.2, dt);
       this.smoothedPitch = THREE.MathUtils.damp(this.smoothedPitch, rawMotion.pitchRad, 3.8, dt);
@@ -1800,15 +1967,31 @@ export class SailingSceneController {
       this.updateCamera(camDt, state);
 
       if (this.activeOceanTier === 'ultra' && this.ultraOcean) {
-        const weatherParams = deriveUltraOceanWeatherParams(state.weather, state.passage.depthM);
+        const weatherParams = deriveUltraOceanWeatherParams(
+          state.weather,
+          state.passage.depthM,
+          this.windSeaState,
+        );
         const fogDensity =
           this.scene.fog instanceof THREE.FogExp2 ? this.scene.fog.density : 0.00058;
         this.ultraOcean.update(this.renderer, this.camera, dt, weatherParams, {
-          offsetX: state.passage.xNm * 60,
-          offsetZ: state.passage.zNm * 60,
+          offsetX: worldOffsetX,
+          offsetZ: worldOffsetZ,
           spectralTime: this.elapsedSec,
           waveHeightM: state.weather.waveHeightM,
           boatSpeedKts: state.boatSpeedKts,
+          windSea: this.windSeaState,
+          depthMap: this.routeDepthMap.texture,
+          depthBounds: this.routeDepthMap.bounds,
+          routeOriginX: isCroatiaActive ? -worldOffsetX : 0,
+          routeOriginZ: isCroatiaActive ? -worldOffsetZ : 0,
+          routeCos: isCroatiaActive && this.croatiaRouteFrame ? this.croatiaRouteFrame.forward.east : 1,
+          routeSin: isCroatiaActive && this.croatiaRouteFrame ? this.croatiaRouteFrame.forward.north : 0,
+          cabinMode:
+            this.callbacks.getScreenState() === 'playing' &&
+            this.callbacks.getCameraMode() === 'first-person-cabin'
+              ? 1
+              : 0,
           sunDir: this.oceanUniforms.uSunDir.value,
           sunColor: this.sunLight.color,
           skyHorizon: this.oceanUniforms.uSkyHorizon.value,
@@ -1851,6 +2034,7 @@ export class SailingSceneController {
     window.removeEventListener('resize', this.onResize);
 
     this.ultraOcean?.dispose();
+    this.routeDepthMap.texture.dispose();
     this.boat.dispose();
     this.starfield.dispose();
     if (this.croatiaCoast) {

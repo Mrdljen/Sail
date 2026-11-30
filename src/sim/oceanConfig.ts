@@ -22,6 +22,17 @@ export interface SpectralWave {
   amp: number;
   steep: number;
   phase: number;
+  isWindSea: boolean;
+}
+
+export interface WindSeaFieldState {
+  windSeaCos: number;
+  windSeaSin: number;
+  windSeaTravelU: number;
+  windSeaTravelV: number;
+  windSeaGain: number;
+  swellCos: number;
+  swellSin: number;
 }
 
 export interface UltraOceanWeatherParams {
@@ -34,9 +45,11 @@ export interface UltraOceanWeatherParams {
   choppiness: number;
   shoalMix: number;
   squallMix: number;
+  windSeaGain: number;
 }
 
 export const N_SPECTRAL_WAVES = 24;
+export const N_SWELL_WAVES = 8;
 export const SPECTRAL_WIND_ANGLE = 0.28;
 export const SPECTRAL_WIND_SPEED = 10.5;
 export const SPECTRAL_TARGET_SIGMA = 0.72;
@@ -54,7 +67,10 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Deterministic 24-component Phillips wind-wave Gerstner spectrum.
+ * Deterministic 24-component Phillips wind-wave Gerstner spectrum split into:
+ * - Waves 0..7: Slow regional offshore Swell (world-frame)
+ * - Waves 8..23: Boat-centered Beaufort Wind-Sea aligned smoothly to local true wind direction
+ *
  * Ported from drift/js/waves.js (MIT License, Copyright 2026 Christian Pasín Rey)
  * with deep-water gravity-wave dispersion omega = sqrt(g * k).
  */
@@ -75,24 +91,31 @@ export function buildSpectralWaves(): {
   const uniformB: THREE.Vector4[] = [];
 
   for (let i = 0; i < N_SPECTRAL_WAVES; i++) {
-    const f = (i + rng()) / N_SPECTRAL_WAVES;
+    const isWindSea = i >= N_SWELL_WAVES;
+    // Waves 0..7 cover longest wavelengths (42..115m) for slow swell;
+    // Waves 8..23 cover wind-sea chop (5.5..38m).
+    const f = isWindSea
+      ? ((N_SPECTRAL_WAVES - 1 - i) + rng()) / (N_SPECTRAL_WAVES - N_SWELL_WAVES) * 0.62
+      : 0.64 + ((i + rng()) / N_SWELL_WAVES) * 0.36;
     const L = Lmin * Math.pow(Lmax / Lmin, f);
     const k = (Math.PI * 2) / L;
-    // Narrower aligned long swell, wider short wind chop
-    const spread = 0.32 + 1.15 * f;
-    const ang = SPECTRAL_WIND_ANGLE + (rng() * 2 - 1) * spread;
+
+    const spread = isWindSea ? 0.42 + 0.95 * (1 - f) : 0.24 + 0.35 * (1 - f);
+    // Swell carries fixed world-frame direction; wind-sea is authored around local +X (0 rad)
+    // and rotated cleanly around boat-centered coordinates by uWindSeaRot.
+    const baseAngle = isWindSea ? 0 : SPECTRAL_WIND_ANGLE;
+    const ang = baseAngle + (rng() * 2 - 1) * spread;
     const dirX = Math.cos(ang);
     const dirZ = Math.sin(ang);
     const kL = k * Lw;
     const phillips =
       (Math.exp(-1.0 / (kL * kL)) / (k * k)) *
-      Math.pow(Math.max(Math.cos(ang - SPECTRAL_WIND_ANGLE), 0.0), 2.0);
+      Math.pow(Math.max(Math.cos(ang - baseAngle), 0.0), 2.0);
     const amp = Math.sqrt(Math.max(phillips, 0)) * (0.5 + 0.5 * rng());
-    // Deep-water dispersion relation: omega = sqrt(g * k) [rad/s]
     const omega = Math.sqrt(g * k) * (0.94 + 0.12 * rng());
     const phase = rng() * Math.PI * 2;
     const steep = THREE.MathUtils.clamp(0.28 + 0.54 * f, 0.22, 0.84);
-    waves.push({ dirX, dirZ, k, omega, amp, steep, phase });
+    waves.push({ dirX, dirZ, k, omega, amp, steep, phase, isWindSea });
     sigma2 += amp * amp;
   }
 
@@ -106,7 +129,7 @@ export function buildSpectralWaves(): {
   for (const w of waves) {
     w.steep *= steepScale;
     uniformA.push(new THREE.Vector4(w.dirX, w.dirZ, w.k, w.omega));
-    uniformB.push(new THREE.Vector4(w.amp, w.steep, w.phase, 0));
+    uniformB.push(new THREE.Vector4(w.amp, w.steep, w.phase, w.isWindSea ? 1.0 : 0.0));
   }
 
   return { waves, uniformA, uniformB };
@@ -114,18 +137,108 @@ export function buildSpectralWaves(): {
 
 export const SPECTRAL_FIELD = buildSpectralWaves();
 
+export function createInitialWindSeaState(
+  trueWindDirDeg = 45,
+  trueWindSpeedKts = 12,
+): WindSeaFieldState {
+  const windTowardRad = THREE.MathUtils.degToRad((trueWindDirDeg + 90) % 360);
+  const windSeaGain = computeBeaufortWindSeaGain(trueWindSpeedKts);
+  return {
+    windSeaCos: Math.cos(windTowardRad),
+    windSeaSin: Math.sin(windTowardRad),
+    windSeaTravelU: 0,
+    windSeaTravelV: 0,
+    windSeaGain,
+    swellCos: 1,
+    swellSin: 0,
+  };
+}
+
+/**
+ * Computes Beaufort steepness & wind-sea amplitude scale from local true wind speed.
+ * Calm airs keep wind-chop low (~0.35x); fresh Maestral/Jugo builds crisp crests (~1.05x);
+ * gale Bora / squalls reach ~1.75x.
+ */
+export function computeBeaufortWindSeaGain(trueWindSpeedKts: number): number {
+  return THREE.MathUtils.clamp(0.38 + trueWindSpeedKts / 21.0, 0.35, 1.78);
+}
+
+/**
+ * Advances boat-centered wind-sea alignment smoothly without rotating far-away world coordinates.
+ * Wind-sea direction lags wind changes smoothly (<= 0.015 rad/s) so crests never visibly swing.
+ */
+export function advanceWindSeaState(
+  prev: WindSeaFieldState,
+  trueWindDirDeg: number,
+  trueWindSpeedKts: number,
+  deltaOffsetX: number,
+  deltaOffsetZ: number,
+  dtSec: number,
+): WindSeaFieldState {
+  const curAngle = Math.atan2(prev.windSeaSin, prev.windSeaCos);
+  const targetAngle = THREE.MathUtils.degToRad((trueWindDirDeg + 90) % 360);
+  let diff = ((targetAngle - curAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  const maxTurn = Math.max(0, dtSec) * 0.015;
+  if (Math.abs(diff) > maxTurn) {
+    diff = Math.sign(diff) * maxTurn;
+  }
+  const nextAngle = curAngle + diff;
+  const cosA = Math.cos(nextAngle);
+  const sinA = Math.sin(nextAngle);
+
+  const du = deltaOffsetX * cosA + deltaOffsetZ * sinA;
+  const dv = -deltaOffsetX * sinA + deltaOffsetZ * cosA;
+  const targetGain = computeBeaufortWindSeaGain(trueWindSpeedKts);
+  const gainBlend = 1 - Math.exp(-Math.max(0, dtSec) * 0.25);
+
+  return {
+    windSeaCos: cosA,
+    windSeaSin: sinA,
+    windSeaTravelU: prev.windSeaTravelU + du,
+    windSeaTravelV: prev.windSeaTravelV + dv,
+    windSeaGain: prev.windSeaGain + (targetGain - prev.windSeaGain) * gainBlend,
+    swellCos: prev.swellCos,
+    swellSin: prev.swellSin,
+  };
+}
+
 export function sampleSpectralHeight(
-  x: number,
-  z: number,
+  localX: number,
+  localZ: number,
+  offsetX: number,
+  offsetZ: number,
   elapsedSec: number,
   waveScale: number,
+  windSea?: WindSeaFieldState,
 ): number {
   let y = 0;
   const waves = SPECTRAL_FIELD.waves;
+  const wCos = windSea?.windSeaCos ?? Math.cos(SPECTRAL_WIND_ANGLE);
+  const wSin = windSea?.windSeaSin ?? Math.sin(SPECTRAL_WIND_ANGLE);
+  const sCos = windSea?.swellCos ?? 1;
+  const sSin = windSea?.swellSin ?? 0;
+  const wGain = windSea?.windSeaGain ?? 1.0;
+
+  const worldX = localX + offsetX;
+  const worldZ = localZ + offsetZ;
+  const uLocal = windSea
+    ? localX * wCos + localZ * wSin + windSea.windSeaTravelU
+    : worldX * wCos + worldZ * wSin;
+  const vLocal = windSea
+    ? -localX * wSin + localZ * wCos + windSea.windSeaTravelV
+    : -worldX * wSin + worldZ * wCos;
+
   for (let i = 0; i < N_SPECTRAL_WAVES; i++) {
     const w = waves[i];
-    const ph = w.k * (w.dirX * x + w.dirZ * z) - w.omega * elapsedSec + w.phase;
-    y += w.amp * waveScale * Math.sin(ph);
+    if (w.isWindSea) {
+      const ph = w.k * (w.dirX * uLocal + w.dirZ * vLocal) - w.omega * elapsedSec + w.phase;
+      y += w.amp * waveScale * wGain * Math.sin(ph);
+    } else {
+      const dx = w.dirX * sCos - w.dirZ * sSin;
+      const dz = w.dirX * sSin + w.dirZ * sCos;
+      const ph = w.k * (dx * worldX + dz * worldZ) - w.omega * elapsedSec + w.phase;
+      y += w.amp * waveScale * Math.sin(ph);
+    }
   }
   return y;
 }
@@ -137,6 +250,7 @@ export function sampleGerstnerMotion(
   waveHeightM: number,
   headingDeg: number,
   hullHalfLen = 3.2,
+  windSea?: WindSeaFieldState,
 ): { heaveM: number; pitchRad: number; rollRad: number } {
   const waveScale = THREE.MathUtils.clamp(waveHeightM, 0.25, 3.6) * 0.48;
   const hRad = THREE.MathUtils.degToRad(headingDeg);
@@ -148,31 +262,43 @@ export function sampleGerstnerMotion(
   const halfL = Math.max(2.6, hullHalfLen);
   const halfB = Math.max(1.25, halfL * 0.42);
 
-  // Sample hull footprint points so vessel motion tracks underlying swell calmly without harsh high-frequency jitter
-  const hMid = sampleSpectralHeight(offsetX, offsetZ, elapsedSec, waveScale);
+  // Sample hull footprint points in local coordinates around boat (0,0) + world offset
+  const hMid = sampleSpectralHeight(0, 0, offsetX, offsetZ, elapsedSec, waveScale, windSea);
   const hBow = sampleSpectralHeight(
-    offsetX + fwdX * halfL,
-    offsetZ + fwdZ * halfL,
+    fwdX * halfL,
+    fwdZ * halfL,
+    offsetX,
+    offsetZ,
     elapsedSec,
     waveScale,
+    windSea,
   );
   const hStern = sampleSpectralHeight(
-    offsetX - fwdX * halfL,
-    offsetZ - fwdZ * halfL,
+    -fwdX * halfL,
+    -fwdZ * halfL,
+    offsetX,
+    offsetZ,
     elapsedSec,
     waveScale,
+    windSea,
   );
   const hStbd = sampleSpectralHeight(
-    offsetX + rightX * halfB,
-    offsetZ + rightZ * halfB,
+    rightX * halfB,
+    rightZ * halfB,
+    offsetX,
+    offsetZ,
     elapsedSec,
     waveScale,
+    windSea,
   );
   const hPort = sampleSpectralHeight(
-    offsetX - rightX * halfB,
-    offsetZ - rightZ * halfB,
+    -rightX * halfB,
+    -rightZ * halfB,
+    offsetX,
+    offsetZ,
     elapsedSec,
     waveScale,
+    windSea,
   );
 
   const heaveM = hMid * 0.4 + (hBow + hStern + hStbd + hPort) * 0.15;
@@ -193,13 +319,16 @@ export function sampleGerstnerMotion(
 export function deriveUltraOceanWeatherParams(
   weather: Pick<WeatherState, 'trueWindSpeedKts' | 'trueWindDirDeg' | 'waveHeightM' | 'cloudCover'>,
   depthM: number,
+  windSea?: WindSeaFieldState,
 ): UltraOceanWeatherParams {
   const windSpeed = THREE.MathUtils.clamp(weather.trueWindSpeedKts * 0.514444, 1.5, 24.0);
   // Wind blowing FROM trueWindDirDeg travels TOWARD (trueWindDirDeg + 180).
-  // In Three.js XZ (North = -Z, East = +X), toward vector is (-sin(dir), cos(dir)),
-  // which corresponds to atan2(cos(dir), -sin(dir)) = dir + 90 deg in Ultra Water's (cos, sin) angle frame.
-  const windDirection = (weather.trueWindDirDeg + 90) % 360;
-  const swellDirection = (windDirection + 18) % 360;
+  const targetDir = (weather.trueWindDirDeg + 90) % 360;
+  const smoothedDir = windSea
+    ? ((THREE.MathUtils.radToDeg(Math.atan2(windSea.windSeaSin, windSea.windSeaCos)) % 360) + 360) % 360
+    : targetDir;
+  const windDirection = smoothedDir;
+  const swellDirection = (THREE.MathUtils.radToDeg(SPECTRAL_WIND_ANGLE) + 360) % 360;
 
   const waveHeight = THREE.MathUtils.clamp(weather.waveHeightM, 0.25, 4.5);
   const waveScale = THREE.MathUtils.clamp(0.45 + waveHeight * 0.36, 0.38, 1.95);
@@ -208,6 +337,7 @@ export function deriveUltraOceanWeatherParams(
   const choppiness = THREE.MathUtils.clamp(0.58 + (waveHeight - 0.5) * 0.14, 0.52, 1.05);
   const shoalMix = THREE.MathUtils.clamp(1 - (depthM - 4) / 36, 0, 1);
   const squallMix = THREE.MathUtils.clamp(weather.cloudCover, 0, 1);
+  const windSeaGain = windSea?.windSeaGain ?? computeBeaufortWindSeaGain(weather.trueWindSpeedKts);
 
   return {
     windSpeed,
@@ -219,6 +349,7 @@ export function deriveUltraOceanWeatherParams(
     choppiness,
     shoalMix,
     squallMix,
+    windSeaGain,
   };
 }
 

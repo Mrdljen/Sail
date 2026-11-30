@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
 import { X, Wrench, ShoppingBag, Ship, FileText, Sliders, RotateCcw } from 'lucide-react';
 import { BOAT_ORDER, BOAT_SPECS, CHANDLERY_ITEMS, countLockerSlotsUsed, generatePortContracts } from '../sim/boats';
+import { estimatePassageStock } from '../sim/physics';
 import type {
   BoatId,
   CharterContract,
+  LockerCategory,
   SimulationState,
   SystemKey,
   VesselCfgParams,
@@ -14,6 +16,7 @@ interface ChandleryModalProps {
   sim: SimulationState;
   onClose: () => void;
   onBuyItem: (itemId: string) => void;
+  onTopUpLocker: () => void;
   onApplyRepair: (itemId: string) => void;
   onSwitchBoat: (boat: BoatId) => void;
   onAcceptContract: (contract: CharterContract) => void;
@@ -37,6 +40,7 @@ export function ChandleryModal({
   sim,
   onClose,
   onBuyItem,
+  onTopUpLocker,
   onApplyRepair,
   onSwitchBoat,
   onAcceptContract,
@@ -44,11 +48,13 @@ export function ChandleryModal({
   onResetVesselCfg,
 }: ChandleryModalProps) {
   const [rightTab, setRightTab] = useState<ChandleryTab>('chandlery');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | LockerCategory>('all');
 
   const contracts = useMemo(
     () => generatePortContracts(sim.passage.fromHubId, sim.passage.toHubId, sim.boatId),
     [sim.passage.fromHubId, sim.passage.toHubId, sim.boatId],
   );
+  const stockEst = useMemo(() => estimatePassageStock(sim), [sim]);
 
   if (!open) return null;
 
@@ -180,8 +186,92 @@ export function ChandleryModal({
 
             {rightTab === 'chandlery' && (
               <>
-                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {CHANDLERY_ITEMS.map((item) => {
+                {/* Guided Voyage Locker Summary */}
+                <div className="bg-slate-950/85 border border-slate-800 rounded-lg p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-100">
+                        Guided Voyage Locker · Est. {stockEst.etaDays}d Leg
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {stockEst.ready
+                          ? 'Water, provisions, diesel & LPG stocked with 25% reserve.'
+                          : `Needed: ${stockEst.shortages.join(' · ')}`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canUseDockyard || stockEst.ready || sim.inventory.coins < 30}
+                      onClick={onTopUpLocker}
+                      className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
+                        canUseDockyard && !stockEst.ready && sim.inventory.coins >= 30
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                          : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      {stockEst.ready
+                        ? 'Locker Ready'
+                        : `Top Up for Passage (-${stockEst.topUpCostCr} Cr)`}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 pt-1 border-t border-slate-800/80 text-[11px] font-mono-tabular">
+                    <div>
+                      <div className="text-slate-400">Water</div>
+                      <div className={stockEst.waterHaveL < stockEst.waterNeededL ? 'text-amber-300' : 'text-slate-100'}>
+                        {Math.round(stockEst.waterHaveL)}/{stockEst.waterNeededL}L
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">Dry / Cold</div>
+                      <div className={sim.electrical.fridgeTempC > 9 ? 'text-red-400' : 'text-slate-100'}>
+                        {stockEst.dryFoodHaveDays.toFixed(1)}d / {stockEst.chilledFoodHaveDays.toFixed(1)}d
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">Diesel / LPG</div>
+                      <div className={stockEst.fuelHaveL < stockEst.fuelNeededL ? 'text-amber-300' : 'text-slate-100'}>
+                        {Math.round(stockEst.fuelHaveL)}L · {Math.round(stockEst.gasHavePct)}%
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">Spares</div>
+                      <div className="text-slate-100">
+                        {stockEst.sparesUsed}/{stockEst.sparesCapacity} slots
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Category Filter Tabs */}
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'water', label: 'Water' },
+                      { id: 'food', label: 'Food' },
+                      { id: 'fuel', label: 'Fuel & LPG' },
+                      { id: 'spares', label: 'Spares' },
+                    ] as Array<{ id: 'all' | LockerCategory; label: string }>
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat.id)}
+                      className={`min-h-[36px] px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                        categoryFilter === cat.id
+                          ? 'bg-sky-500/20 border border-sky-400 text-sky-100'
+                          : 'bg-slate-950/70 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {CHANDLERY_ITEMS.filter(
+                    (item) => categoryFilter === 'all' || item.category === categoryFilter,
+                  ).map((item) => {
                     const canBuy = canUseDockyard && sim.inventory.coins >= item.price;
                     const owned = sim.inventory.parts[item.id] ?? 0;
                     return (
@@ -196,7 +286,7 @@ export function ChandleryModal({
                           <div className="text-[11px] text-slate-400 leading-snug">
                             {item.description}
                           </div>
-                          {!item.provisionsDaysAdd && (
+                          {item.category === 'spares' && (
                             <div className="text-[11px] text-slate-500 mt-0.5">
                               In locker: {owned}
                             </div>
@@ -206,7 +296,7 @@ export function ChandleryModal({
                           type="button"
                           disabled={!canBuy}
                           onClick={() => onBuyItem(item.id)}
-                          className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
+                          className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
                             canBuy
                               ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
                               : 'bg-slate-800 text-slate-500 cursor-not-allowed'

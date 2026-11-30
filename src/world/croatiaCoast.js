@@ -1,4 +1,8 @@
 import { CROATIA_COAST_DATA } from './croatiaCoastData.js';
+import {
+  CROATIA_BATHYMETRY_INT16_B64,
+  CROATIA_BATHYMETRY_META,
+} from './croatiaBathymetryData.js';
 
 /** User-defined game rule: water shallower than this is not sailable. */
 export const CROATIA_MIN_SAILABLE_DEPTH_M = 2;
@@ -8,6 +12,64 @@ export const CROATIA_COLLISION_SAMPLE_SPACING_NM = 0.1;
 
 const WEB_MERCATOR_EARTH_RADIUS_M = 6378137;
 const WEB_MERCATOR_MAX_LATITUDE_DEG = 85.0511287798066;
+
+let cachedBathymetryGrid = null;
+function getBathymetryGrid() {
+  if (!cachedBathymetryGrid) {
+    let bytes;
+    if (typeof Buffer !== 'undefined') {
+      const buf = Buffer.from(CROATIA_BATHYMETRY_INT16_B64, 'base64');
+      bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    } else {
+      const bin = atob(CROATIA_BATHYMETRY_INT16_B64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+    }
+    const copy = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(copy).set(bytes);
+    cachedBathymetryGrid = new Int16Array(copy);
+  }
+  return cachedBathymetryGrid;
+}
+
+export function isCroatiaBathymetryCoverage(lon, lat) {
+  return (
+    lon >= CROATIA_BATHYMETRY_META.lonMin &&
+    lon <= CROATIA_BATHYMETRY_META.lonMax &&
+    lat >= CROATIA_BATHYMETRY_META.latMin &&
+    lat <= CROATIA_BATHYMETRY_META.latMax
+  );
+}
+
+/** Samples EMODnet Mean 2022 seabed depth (>0 water meters) across Dalmatia, or null outside bounds. */
+export function sampleCroatiaBathymetryDepthM(lon, lat) {
+  if (!isCroatiaBathymetryCoverage(lon, lat)) return null;
+  const grid = getBathymetryGrid();
+  const { lonMin, lonMax, latMin, latMax, width, height, unitScaleM } = CROATIA_BATHYMETRY_META;
+  const fx = ((lon - lonMin) / (lonMax - lonMin)) * (width - 1);
+  const fy = ((lat - latMin) / (latMax - latMin)) * (height - 1);
+  const ix = Math.max(0, Math.min(width - 2, Math.floor(fx)));
+  const iy = Math.max(0, Math.min(height - 2, Math.floor(fy)));
+  const tx = Math.max(0, Math.min(1, fx - ix));
+  const ty = Math.max(0, Math.min(1, fy - iy));
+
+  const d00 = grid[iy * width + ix] * unitScaleM;
+  const d10 = grid[iy * width + (ix + 1)] * unitScaleM;
+  const d01 = grid[(iy + 1) * width + ix] * unitScaleM;
+  const d11 = grid[(iy + 1) * width + (ix + 1)] * unitScaleM;
+
+  return (d00 * (1 - tx) + d10 * tx) * (1 - ty) + (d01 * (1 - tx) + d11 * tx) * ty;
+}
+
+/** True for treeless, parallel-ridged outer Dalmatian karst islands (Kornati & adjacent outer islets). */
+export function isKornatiBarrenZone(lon, lat) {
+  return (
+    (lon >= 15.16 && lon <= 15.52 && lat >= 43.68 && lat <= 43.93) ||
+    (lon >= 14.80 && lon <= 15.18 && lat >= 43.86 && lat <= 44.04)
+  );
+}
 
 /**
  * @typedef {{ lon: number, lat: number }} GeoPoint
@@ -60,11 +122,45 @@ function polygonContainsPoint(rings, lon, lat) {
   return !rings.slice(1).some((hole) => ringContainsPoint(hole, lon, lat));
 }
 
-/** True for Croatian land and islands in the bundled Natural Earth coastline geometry. */
+const INDEXED_POLYGONS = CROATIA_COAST_DATA.features.flatMap((feature) =>
+  feature.geometry.coordinates.map((rings) => {
+    let minLon = Infinity;
+    let maxLon = -Infinity;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    const projectedRings = rings.map((ring) =>
+      ring.map(([lon, lat]) => {
+        if (lon < minLon) minLon = lon;
+        if (lon > maxLon) maxLon = lon;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+        return projectLonLat({ lon, lat });
+      }),
+    );
+    const minP = projectLonLat({ lon: minLon, lat: minLat });
+    const maxP = projectLonLat({ lon: maxLon, lat: maxLat });
+    return {
+      rings,
+      projectedRings,
+      minLon,
+      maxLon,
+      minLat,
+      maxLat,
+      minEast: minP.east,
+      maxEast: maxP.east,
+      minNorth: minP.north,
+      maxNorth: maxP.north,
+    };
+  }),
+);
+
+/** True for Croatian land and islands in the bundled coastline geometry. */
 export function croatiaContainsLand(lon, lat) {
-  for (const feature of CROATIA_COAST_DATA.features) {
-    const polygons = feature.geometry.coordinates;
-    if (polygons.some((rings) => polygonContainsPoint(rings, lon, lat))) return true;
+  for (const poly of INDEXED_POLYGONS) {
+    if (lon < poly.minLon || lon > poly.maxLon || lat < poly.minLat || lat > poly.maxLat) {
+      continue;
+    }
+    if (polygonContainsPoint(poly.rings, lon, lat)) return true;
   }
   return false;
 }
@@ -108,7 +204,11 @@ export function croatiaPassageIsOnLand(frame, xNm, zNm) {
 }
 
 export function croatiaDepthAtPassage(frame, xNm, zNm) {
-  return croatiaPassageIsOnLand(frame, xNm, zNm) ? 0 : CROATIA_NOMINAL_WATER_DEPTH_M;
+  const point = croatiaRoutePositionToGeo(frame, xNm, zNm);
+  if (croatiaContainsLand(point.lon, point.lat)) return 0;
+  const rawDepthM = sampleCroatiaBathymetryDepthM(point.lon, point.lat);
+  if (rawDepthM === null) return CROATIA_NOMINAL_WATER_DEPTH_M;
+  return Number(Math.max(CROATIA_MIN_SAILABLE_DEPTH_M + 2, rawDepthM).toFixed(1));
 }
 
 /** Keep safe open water on land contact, allowing tangential wall-slide / seaward escape without tunneling. */
@@ -133,7 +233,7 @@ export function resolveCroatiaPassageStep(frame, previous, candidate) {
     return {
       xNm: candidate.xNm,
       zNm: candidate.zNm,
-      depthM: CROATIA_NOMINAL_WATER_DEPTH_M,
+      depthM: croatiaDepthAtPassage(frame, candidate.xNm, candidate.zNm),
       hitLand: false,
     };
   }
@@ -243,18 +343,20 @@ export function findNearestCroatiaCoastPoint(lon, lat) {
   let bestEast = p.east;
   let bestNorth = p.north;
 
-  for (const feature of CROATIA_COAST_DATA.features) {
-    for (const polygon of feature.geometry.coordinates) {
-      for (const ring of polygon) {
-        for (let i = 0; i < ring.length - 1; i += 1) {
-          const a = projectLonLat({ lon: ring[i][0], lat: ring[i][1] });
-          const b = projectLonLat({ lon: ring[i + 1][0], lat: ring[i + 1][1] });
-          const hit = distanceToSegmentM(p.east, p.north, a.east, a.north, b.east, b.north);
-          if (hit.distanceM < bestDistM) {
-            bestDistM = hit.distanceM;
-            bestEast = hit.closestEast;
-            bestNorth = hit.closestNorth;
-          }
+  for (const poly of INDEXED_POLYGONS) {
+    const dxBox = p.east < poly.minEast ? poly.minEast - p.east : p.east > poly.maxEast ? p.east - poly.maxEast : 0;
+    const dyBox = p.north < poly.minNorth ? poly.minNorth - p.north : p.north > poly.maxNorth ? p.north - poly.maxNorth : 0;
+    if (dxBox * dxBox + dyBox * dyBox >= bestDistM * bestDistM) continue;
+
+    for (const ring of poly.projectedRings) {
+      for (let i = 0; i < ring.length - 1; i += 1) {
+        const a = ring[i];
+        const b = ring[i + 1];
+        const hit = distanceToSegmentM(p.east, p.north, a.east, a.north, b.east, b.north);
+        if (hit.distanceM < bestDistM) {
+          bestDistM = hit.distanceM;
+          bestEast = hit.closestEast;
+          bestNorth = hit.closestNorth;
         }
       }
     }
@@ -289,31 +391,40 @@ export function croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm = 55) {
  */
 export function findClearCroatiaSpawn(frame, sceneMetersPerNm = 55, minSceneClearanceM = 75) {
   const minForwardClearNm = Math.max(2.2, (minSceneClearanceM * 2.5) / sceneMetersPerNm);
-  const candidateOffsets = [0, 0.25, -0.25, 0.5, -0.5, 0.85, -0.85, 1.25, -1.25];
-  const candidateX = [0.9, 1.2, 1.55, 1.95, 2.4];
+  const candidateOffsets = [0, 0.25, -0.25, 0.5, -0.5, 0.85, -0.85, 1.25, -1.25, 1.75, -1.75, 2.3, -2.3];
+  const candidateX = [0, 0.25, 0.5, 0.85, 1.2, 1.6, 2.0, 2.5];
 
-  for (const xNm of candidateX) {
-    for (const zNm of candidateOffsets) {
-      if (croatiaPassageIsOnLand(frame, xNm, zNm)) continue;
-      const clearanceM = croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm);
-      if (clearanceM < minSceneClearanceM) continue;
-      let clearAhead = true;
-      for (let look = 0.25; look <= minForwardClearNm; look += 0.35) {
-        if (croatiaPassageIsOnLand(frame, xNm + look, zNm)) {
-          clearAhead = false;
-          break;
+  let bestClear = null;
+  for (const targetClearanceM of [minSceneClearanceM, 50, 0]) {
+    for (const xNm of candidateX) {
+      for (const zNm of candidateOffsets) {
+        if (croatiaPassageIsOnLand(frame, xNm, zNm)) continue;
+        const clearanceM = croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm);
+        if (clearanceM < targetClearanceM) continue;
+        let clearAhead = true;
+        for (let look = 0.25; look <= minForwardClearNm; look += 0.25) {
+          if (croatiaPassageIsOnLand(frame, xNm + look, zNm)) {
+            clearAhead = false;
+            break;
+          }
+        }
+        if (clearAhead) {
+          if (targetClearanceM >= 50) {
+            return { xNm, zNm, clearanceM };
+          }
+          if (!bestClear || clearanceM > bestClear.clearanceM) {
+            bestClear = { xNm, zNm, clearanceM };
+          }
         }
       }
-      if (clearAhead) {
-        return { xNm, zNm, clearanceM };
-      }
     }
+    if (bestClear) return bestClear;
   }
 
   return {
-    xNm: 1.2,
+    xNm: 0,
     zNm: 0,
-    clearanceM: croatiaSceneClearanceM(frame, 1.2, 0, sceneMetersPerNm),
+    clearanceM: croatiaSceneClearanceM(frame, 0, 0, sceneMetersPerNm),
   };
 }
 

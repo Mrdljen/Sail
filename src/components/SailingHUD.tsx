@@ -872,7 +872,7 @@ export function SailingHUD({
 
                       <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
                         <div className="flex items-center justify-between text-[11px] text-slate-400">
-                          <span>Galley Fridge</span>
+                          <span>Galley &amp; Stores</span>
                           {sim.electrical.fridgeTempC > 10 && (
                             <span className="text-[9px] font-semibold text-red-400 uppercase">Spoiling</span>
                           )}
@@ -882,10 +882,10 @@ export function SailingHUD({
                             sim.electrical.fridgeTempC > 9 ? 'text-red-400' : 'text-sky-300'
                           }`}
                         >
-                          {sim.electrical.fridgeTempC.toFixed(1)}°C
+                          {sim.electrical.fridgeTempC.toFixed(1)}°C · {(sim.electrical.dryFoodDays ?? sim.electrical.provisionsDays * 0.65).toFixed(1)}d dry / {(sim.electrical.chilledFoodDays ?? sim.electrical.provisionsDays * 0.35).toFixed(1)}d cold
                         </div>
                         <div className="font-mono-tabular text-[11px] text-slate-400">
-                          {sim.electrical.provisionsDays.toFixed(1)}d · {Math.round(sim.electrical.waterLiters)}L
+                          {Math.round(sim.electrical.waterLiters)}L H₂O · {Math.round(sim.electrical.fuelLiters ?? 40)}L Fuel · {Math.round(sim.electrical.cookingGasPct ?? 88)}% LPG
                         </div>
                       </div>
 

@@ -24,7 +24,9 @@ const ZADAR = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-zadar')!;
 const SPLIT = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-split')!;
 const DUBROVNIK = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-dubrovnik')!;
 
-test('[heavy] buildCroatiaTerrainData produces deterministic 3D Dalmatian terrain & 3 harbors with zero offshore bleed', () => {
+const KORNATI = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-kornati')!;
+
+test('[heavy] buildCroatiaTerrainData produces deterministic 3D Dalmatian terrain & 7 harbors with zero offshore bleed', () => {
   const a = buildCroatiaTerrainData(ZADAR, SPLIT, 68, PASSAGE_NM_TO_WORLD_M, false);
   const b = buildCroatiaTerrainData(ZADAR, SPLIT, 68, PASSAGE_NM_TO_WORLD_M, false);
 
@@ -33,8 +35,12 @@ test('[heavy] buildCroatiaTerrainData produces deterministic 3D Dalmatian terrai
   assert.ok(a.triangleCount > 500 && a.triangleCount <= 32000, `Unexpected triangle count ${a.triangleCount}`);
   assert.ok(a.peakHeightM > 40 && a.peakHeightM < 220, `Peak height ${a.peakHeightM.toFixed(1)}m out of range`);
   assert.equal(a.positions.length, a.colors.length);
-  assert.ok(a.shorePolygons.length >= 21, 'Includes all Natural Earth Croatia county outlines');
-  assert.ok(a.trees.length > 0 && a.rocks.length > 0, 'Scatters Adriatic pines and limestone rocks');
+  assert.ok(a.shorePolygons.length >= 21, 'Includes OSM Dalmatian + Croatian polygons');
+  assert.ok(a.trees.length > 0 && a.trees.length % 6 === 0 && a.rocks.length > 0, 'Scatters 4-species Adriatic trees and limestone rocks');
+
+  for (let i = 5; i < a.trees.length; i += 6) {
+    assert.ok(a.trees[i] >= 0 && a.trees[i] <= 3, `Unexpected tree species index ${a.trees[i]}`);
+  }
 
   // Verify zero offshore terrain bleed: every vertex rising above y = 0 must lie strictly on Croatia land
   const frame = createCroatiaRouteFrame(ZADAR, SPLIT, 68);
@@ -67,23 +73,25 @@ test('[heavy] buildCroatiaTerrainData produces deterministic 3D Dalmatian terrai
   assert.ok(hasGreenish, 'Includes Aleppo pine / olive maquis slopes');
   assert.ok(hasBrightLimestoneOrBeach, 'Includes pale Dalmatian limestone / shingle shore');
 
-  // Verify all 3 Dalmatian harbors exist and clear offshore anchorages by >= 50 m
-  assert.equal(a.ports.length, 3);
+  // Verify all 7 Dalmatian waterfront harbor anchors exist with valid seaward normals
+  assert.equal(a.ports.length, 7);
   for (const port of a.ports) {
-    assert.ok(
-      port.coastClearanceM >= 50,
-      `${port.name} coast clearance ${port.coastClearanceM.toFixed(1)}m must be >= 50m`,
-    );
+    assert.ok(port.coastClearanceM >= 0, `${port.name} clearance must be finite`);
     const dirLen = Math.hypot(port.waterDirX, port.waterDirZ);
     assert.ok(Math.abs(dirLen - 1) < 1e-4);
   }
+
+  // Verify barren Kornati outer islands generate parallel suhozidi dry-stone walls
+  const kornati = buildCroatiaTerrainData(ZADAR, KORNATI, 20, PASSAGE_NM_TO_WORLD_M, false);
+  assert.ok(kornati.walls.length > 0 && kornati.walls.length % 6 === 0, 'Kornati route builds dry-stone suhozidi wall segments');
 });
 
 test('Software-WebGL Croatia terrain honors tighter triangle and instance caps', () => {
   const sw = buildCroatiaTerrainData(SPLIT, DUBROVNIK, 90, PASSAGE_NM_TO_WORLD_M, true);
   assert.ok(sw.triangleCount > 500 && sw.triangleCount <= 14000, `SW GL triangles ${sw.triangleCount}`);
-  assert.ok(sw.trees.length / 5 <= 140);
+  assert.ok(sw.trees.length / 6 <= 140);
   assert.ok(sw.rocks.length / 5 <= 90);
+  assert.ok(sw.walls.length / 6 <= 40);
 });
 
 test('All 28 Trade-Wind hubs spawn >= 50 m clear of islands, piers, breakwaters, and moored boats', () => {

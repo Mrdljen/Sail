@@ -21,11 +21,13 @@ import {
   stepSimulation,
   stepSimulationWithAccumulator,
   switchOrPurchaseBoat,
+  topUpLockerForPassage,
   updateVesselCfg,
 } from './sim/physics';
 import type { OceanFrameStats, OceanQualityPreference } from './sim/oceanConfig';
-import { getRealismProfile } from './sim/realism';
 import { BOAT_SPECS, EXTERIOR_MODELS } from './sim/boats';
+import { HANDCRAFTED_HUBS } from './sim/worldHubs';
+import { isCroatiaPassage } from './world/croatiaCoast.js';
 import type { InteractiveAction } from './three/boatBuilder';
 import { SailingSceneController } from './three/oceanScene';
 import type {
@@ -44,6 +46,12 @@ const LEGACY_STORAGE_KEY = 'meridian_passage_save_v1';
 const OCEAN_PREF_KEY = 'meridian_ocean_quality_v1';
 
 function loadInitialOceanPref(): OceanQualityPreference {
+  if (typeof window !== 'undefined') {
+    const tierParam = new URLSearchParams(window.location.search).get('tier');
+    if (tierParam === 'auto' || tierParam === 'standard' || tierParam === 'ultra') {
+      return tierParam;
+    }
+  }
   try {
     const raw = localStorage.getItem(OCEAN_PREF_KEY);
     if (raw === 'auto' || raw === 'standard' || raw === 'ultra') return raw;
@@ -51,6 +59,16 @@ function loadInitialOceanPref(): OceanQualityPreference {
     // Ignore storage errors
   }
   return 'auto';
+}
+
+function findHubBySlug(slug: string): WorldHub | undefined {
+  const norm = slug.toLowerCase();
+  return HANDCRAFTED_HUBS.find(
+    (h) =>
+      h.id === norm ||
+      h.id === `croatia-${norm}` ||
+      h.id.endsWith(`-${norm}`),
+  );
 }
 
 function loadInitialState(): SimulationState {
@@ -79,9 +97,38 @@ function loadInitialState(): SimulationState {
     if (boatParam && boatParam in BOAT_SPECS) {
       state = createInitialSimulationState(boatParam);
     }
+    const routeParam = params.get('route');
+    if (routeParam) {
+      const parts = routeParam.split('-').filter(Boolean);
+      let fromHub: WorldHub | undefined;
+      let toHub: WorldHub | undefined;
+      for (let splitAt = 1; splitAt < parts.length; splitAt += 1) {
+        const left = findHubBySlug(parts.slice(0, splitAt).join('-'));
+        const right = findHubBySlug(parts.slice(splitAt).join('-'));
+        if (left && right && left.id !== right.id) {
+          fromHub = left;
+          toHub = right;
+          break;
+        }
+      }
+      if (fromHub && toHub) {
+        state = createInitialSimulationState(state.boatId, fromHub, toHub);
+      }
+    }
     const modelParam = params.get('model') as ExteriorModelId | null;
     if (modelParam && modelParam in EXTERIOR_MODELS) {
       state = { ...state, exteriorModelId: modelParam };
+    }
+    const todParam = params.get('tod');
+    if (todParam !== null && !Number.isNaN(Number(todParam))) {
+      const todHours = Math.max(0, Math.min(24, Number(todParam)));
+      state = {
+        ...state,
+        weather: {
+          ...state.weather,
+          timeOfDayHours: todHours,
+        },
+      };
     }
     const windParam = params.get('wind');
     if (windParam !== null && !Number.isNaN(Number(windParam))) {
@@ -389,14 +436,24 @@ export default function App() {
         }
 
         simRef.current = next;
+        const paused = screenRef.current !== 'playing';
         audio.updateAtmosphere(
           next.weather.trueWindSpeedKts,
           next.boatSpeedKts,
           next.weather.rainIntensity,
-          screenRef.current !== 'playing',
+          paused,
           next.heelDeg,
           next.isLuffing,
         );
+        const isCroatia = isCroatiaPassage(next.passage.fromHubId, next.passage.toHubId);
+        const distEdgeNm = Math.min(
+          next.passage.xNm,
+          Math.max(0, next.passage.totalDistanceNm - next.passage.xNm),
+        );
+        const nearShore01 = isCroatia
+          ? Math.max(0.25, 1 - distEdgeNm / 5)
+          : Math.max(0, 1 - distEdgeNm / 2.5);
+        audio.setCoastalProximity(nearShore01, next.weather.timeOfDayHours, paused);
 
         const now = performance.now();
         if (now - lastHudSyncRef.current >= 100) {
@@ -730,6 +787,10 @@ export default function App() {
         onBuyItem={(itemId) => {
           audioRef.current?.playSwitchClick();
           commitSim(buyChandleryItem(simRef.current, itemId));
+        }}
+        onTopUpLocker={() => {
+          audioRef.current?.playSwitchClick();
+          commitSim(topUpLockerForPassage(simRef.current));
         }}
         onApplyRepair={(itemId) => {
           audioRef.current?.playWinchRatchet();

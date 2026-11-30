@@ -56,30 +56,35 @@ test('Croatian route helpers preserve the regional route network and initial bea
   assert.ok(bearing > 90 && bearing < 180, `Expected SE course bearing, got ${bearing}`);
 });
 
-test('the three outer anchorage starts are water >=50m clear of shore in every directed route', () => {
+test('all 7 Dalmatian anchorage starts are water >=50m clear of shore in all 42 directed routes', () => {
   const ports = [
-    { lon: 15.2, lat: 44.11, distanceTo: [0, 67, 154] },
-    { lon: 16.45, lat: 43.45, distanceTo: [67, 0, 86] },
-    { lon: 18.06, lat: 42.62, distanceTo: [154, 86, 0] },
+    { id: 'croatia-zadar', lon: 15.175, lat: 44.132 },
+    { id: 'croatia-kornati', lon: 15.275, lat: 43.745 },
+    { id: 'croatia-sibenik', lon: 15.72, lat: 43.72 },
+    { id: 'croatia-split', lon: 16.45, lat: 43.45 },
+    { id: 'croatia-hvar', lon: 16.425, lat: 43.128 },
+    { id: 'croatia-korcula', lon: 17.255, lat: 42.925 },
+    { id: 'croatia-dubrovnik', lon: 18.06, lat: 42.62 },
   ];
   for (let fromIndex = 0; fromIndex < ports.length; fromIndex += 1) {
     for (let toIndex = 0; toIndex < ports.length; toIndex += 1) {
       if (fromIndex === toIndex) continue;
       const from = ports[fromIndex];
       const to = ports[toIndex];
-      const frame = createCroatiaRouteFrame(from, to, from.distanceTo[toIndex]);
-      assert.equal(croatiaContainsLand(from.lon, from.lat), false, 'anchorage coordinate is water');
+      const approxNm = Math.max(12, Math.hypot((to.lon - from.lon) * 43, (to.lat - from.lat) * 60));
+      const frame = createCroatiaRouteFrame(from, to, approxNm);
+      assert.equal(croatiaContainsLand(from.lon, from.lat), false, `${from.id} anchorage coordinate is water`);
       const spawn = findClearCroatiaSpawn(frame, 55, 55);
-      assert.equal(croatiaPassageIsOnLand(frame, spawn.xNm, spawn.zNm), false, 'initial boat spawn is in water');
+      assert.equal(croatiaPassageIsOnLand(frame, spawn.xNm, spawn.zNm), false, `${from.id}->${to.id} spawn is water`);
       assert.ok(
         croatiaSceneClearanceM(frame, spawn.xNm, spawn.zNm, 55) >= 50,
-        `spawn clearance must be >=50m in 3D scene space (got ${spawn.clearanceM.toFixed(1)}m)`,
+        `${from.id}->${to.id} spawn clearance must be >=50m in 3D scene space (got ${spawn.clearanceM.toFixed(1)}m)`,
       );
       for (let ahead = 0.25; ahead <= 2.5; ahead += 0.25) {
         assert.equal(
           croatiaPassageIsOnLand(frame, spawn.xNm + ahead, spawn.zNm),
           false,
-          `route ${fromIndex}->${toIndex} clear ahead at +${ahead} NM`,
+          `route ${from.id}->${to.id} clear ahead at +${ahead} NM`,
         );
       }
     }
@@ -94,7 +99,7 @@ test('the local coast mesh places the boat position at the scene origin', () => 
   assert.ok(Math.abs(scene.z) < 1e-9);
 });
 
-test('land points in route space are blocked and the user sailability threshold is 2 m', () => {
+test('land points in route space are blocked, EMODnet returns channel soundings, and sailability threshold is 2 m', () => {
   const from = { lon: 15.9819, lat: 45.815 };
   const to = { lon: 16.44, lat: 43.17 };
   const frame = createCroatiaRouteFrame(from, to, 100);
@@ -125,6 +130,9 @@ test('land points in route space are blocked and the user sailability threshold 
     { lon: 16.45, lat: 43.45 },
     67,
   );
+  const emodnetDepth = croatiaDepthAtPassage(zadarToSplit, 1, 0);
+  assert.ok(emodnetDepth >= CROATIA_MIN_SAILABLE_DEPTH_M + 2 && emodnetDepth < 200, `Expected EMODnet depth, got ${emodnetDepth}`);
+
   const crossing = resolveCroatiaPassageStep(
     zadarToSplit,
     { xNm: 0.5, zNm: 0 },

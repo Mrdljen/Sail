@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BOAT_SPECS, EXTERIOR_MODELS } from '../sim/boats';
-import type { BoatId, ExteriorModelId, SimulationState } from '../types/sailing';
+import type { BoatId, CameraViewMode, ExteriorModelId, SimulationState } from '../types/sailing';
 import type { ProceduralTextureSet } from './proceduralTextures';
+import { buildProceduralCabin } from './proceduralCabin';
 
 export type InteractiveAction =
   | 'toggle-nav-lights'
@@ -64,6 +65,7 @@ export interface BuiltBoat {
   exteriorModelId: ExteriorModelId;
   jibStayAxis: THREE.Vector3;
   staysailStayAxis: THREE.Vector3 | null;
+  setViewMode: (mode: CameraViewMode) => void;
   isExteriorReady: () => boolean;
   dispose: () => void;
 }
@@ -517,6 +519,17 @@ function loadSanitizedGltfTemplate(modelId: ExteriorModelId): Promise<THREE.Grou
                   ) {
                     return false;
                   }
+                  // 4. Sergei static double-ring steering wheel assembly (X[-59..59], Y[115..234], Z[-566..-528])
+                  if (
+                    compBounds.min.x > -66 &&
+                    compBounds.max.x < 66 &&
+                    compBounds.min.y > 105 &&
+                    compBounds.max.y < 245 &&
+                    compBounds.min.z > -575 &&
+                    compBounds.max.z < -520
+                  ) {
+                    return false;
+                  }
                 }
                 // 4. Sergei static rudder blade below stern hull (Z < -675, Y < 12, |X| < 20)
                 const cz = (v0.z + v1.z + v2.z) / 3;
@@ -598,6 +611,10 @@ export function buildSailboatModel(
   // Holder for the loaded glTF exterior (hull, deck, cabin, mast, standing rigging, BoatUS decals)
   const exteriorHolder = new THREE.Group();
   hullPivot.add(exteriorHolder);
+
+  // Exterior-only procedural rigging & cockpit equipment (hidden when inside standalone Cabin View)
+  const exteriorRiggingGroup = new THREE.Group();
+  hullPivot.add(exteriorRiggingGroup);
 
   let exteriorReady = false;
   let disposed = false;
@@ -706,25 +723,6 @@ export function buildSailboatModel(
     emissiveIntensity: 0.0,
     roughness: 0.25,
   });
-  const cabinLampMat = new THREE.MeshStandardMaterial({
-    color: 0xffd28a,
-    emissive: 0xffb347,
-    emissiveIntensity: 1.1,
-    roughness: 0.4,
-  });
-  const vhfScreenMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: textures.vhfLiveTex,
-    emissive: 0xffffff,
-    emissiveMap: textures.vhfLiveTex,
-    emissiveIntensity: 0.95,
-    roughness: 0.25,
-  });
-  const windvaneBtnMat = new THREE.MeshStandardMaterial({
-    color: 0x10b981,
-    emissive: 0x10b981,
-    emissiveIntensity: 0.2,
-  });
 
   disposables.push(
     boomMat,
@@ -737,9 +735,6 @@ export function buildSailboatModel(
     navLightMat,
     portNavMat,
     stbdNavMat,
-    cabinLampMat,
-    vhfScreenMat,
-    windvaneBtnMat,
   );
 
   // 1. Procedural NACA Foil Rudder (pivots dynamically at the glTF rudder stock)
@@ -753,12 +748,12 @@ export function buildSailboatModel(
   disposables.push(rudderGeo);
   const rudderMesh = new THREE.Mesh(rudderGeo, rudderMat);
   rudderMesh.position.copy(rudderPosLocal);
-  hullPivot.add(rudderMesh);
+  exteriorRiggingGroup.add(rudderMesh);
 
   // 2. Procedural Boom + Rigid Vang + Full-Battened Mainsail + Telltales attached at glTF Mast
   const boomPivot = new THREE.Group();
   boomPivot.position.copy(mastBaseLocal);
-  hullPivot.add(boomPivot);
+  exteriorRiggingGroup.add(boomPivot);
 
   const boomGeo = new THREE.CylinderGeometry(0.036 * scaleFactor, 0.044 * scaleFactor, boomLen, 10);
   boomGeo.rotateX(Math.PI / 2);
@@ -832,7 +827,7 @@ export function buildSailboatModel(
   const jibMesh = new THREE.Mesh(jibGeo, jibSailMat);
   jibMesh.position.copy(forestayTackLocal);
   jibMesh.castShadow = !isSoftwareGl;
-  hullPivot.add(jibMesh);
+  exteriorRiggingGroup.add(jibMesh);
   const jibStayAxis = new THREE.Vector3(0, jibHeight, forestayRakeZ).normalize();
 
   // Cutter inner staysail (when spec.hasStaysail) pinned along inner forestay axis
@@ -847,7 +842,7 @@ export function buildSailboatModel(
     staysailMesh = new THREE.Mesh(stayGeo, jibSailMat);
     staysailMesh.position.set(0, forestayTackLocal.y + 0.02 * scaleFactor, stayTackZ);
     staysailMesh.castShadow = !isSoftwareGl;
-    hullPivot.add(staysailMesh);
+    exteriorRiggingGroup.add(staysailMesh);
     staysailStayAxis = new THREE.Vector3(0, stayHeight, stayRakeZ).normalize();
     registerInteractive(staysailMesh, 'toggle-staysail', 'Cutter Staysail (Click to Furl/Set)');
   }
@@ -857,7 +852,7 @@ export function buildSailboatModel(
   disposables.push(navLightGeo);
   const navLight = new THREE.Mesh(navLightGeo, navLightMat);
   navLight.position.copy(mastTopLocal).add(new THREE.Vector3(0, 0.07 * scaleFactor, 0));
-  hullPivot.add(navLight);
+  exteriorRiggingGroup.add(navLight);
 
   const sideLampGeo = new THREE.SphereGeometry(0.04 * scaleFactor, 8, 8);
   disposables.push(sideLampGeo);
@@ -865,12 +860,17 @@ export function buildSailboatModel(
   portLamp.position.set(-B * 0.14, forestayTackLocal.y + 0.12 * scaleFactor, forestayTackLocal.z + 0.22 * scaleFactor);
   const stbdLamp = new THREE.Mesh(sideLampGeo, stbdNavMat);
   stbdLamp.position.set(B * 0.14, forestayTackLocal.y + 0.12 * scaleFactor, forestayTackLocal.z + 0.22 * scaleFactor);
-  hullPivot.add(portLamp, stbdLamp);
+  exteriorRiggingGroup.add(portLamp, stbdLamp);
 
-  // 5. Compact Cockpit Compass Card, Anchor + Chain, & Windvane Paddle
+  // 5. Compact Cockpit Compass Card, Single Pedestal & Wheel (or Tiller), Winches, Anchor + Chain, & Windvane Paddle
   const cockpitCenterLocal = rawToLocal(0, raw.deckCockpitYRaw, raw.deckCockpitZRaw);
-  const compBaseGeo = new THREE.CylinderGeometry(0.095 * scaleFactor, 0.115 * scaleFactor, 0.1 * scaleFactor, 16);
-  const compFaceGeo = new THREE.CircleGeometry(0.08 * scaleFactor, 18);
+  const wheelHubLocal =
+    meta.shipFamily === 'sergei'
+      ? rawToLocal(0, 212.0, -548.0)
+      : cockpitCenterLocal.clone().add(new THREE.Vector3(0, 0.40 * scaleFactor, 0.14 * scaleFactor));
+
+  const compBaseGeo = new THREE.CylinderGeometry(0.08 * scaleFactor, 0.095 * scaleFactor, 0.085 * scaleFactor, 16);
+  const compFaceGeo = new THREE.CircleGeometry(0.068 * scaleFactor, 18);
   const compFaceMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.compassDial,
@@ -884,8 +884,8 @@ export function buildSailboatModel(
   if (spec.hasWheel) {
     binnacle.position.set(
       0,
-      cockpitCenterLocal.y + (meta.shipFamily === 'sergei' ? 0.52 * scaleFactor : 0.34 * scaleFactor),
-      cockpitCenterLocal.z + 0.12 * scaleFactor,
+      wheelHubLocal.y + 0.09 * scaleFactor,
+      wheelHubLocal.z - 0.15 * scaleFactor,
     );
   } else {
     binnacle.position.set(
@@ -894,7 +894,7 @@ export function buildSailboatModel(
       cockpitCenterLocal.z - 0.58 * scaleFactor,
     );
   }
-  hullPivot.add(binnacle);
+  exteriorRiggingGroup.add(binnacle);
   const compassCardMesh = new THREE.Mesh(compFaceGeo, compFaceMat);
   compassCardMesh.rotation.x = -Math.PI / 2;
   compassCardMesh.position.set(0, 0.055 * scaleFactor, 0);
@@ -903,21 +903,44 @@ export function buildSailboatModel(
 
   let helmControlMesh: THREE.Object3D;
   if (spec.hasWheel) {
+    const pedestalHeight = Math.max(0.45, wheelHubLocal.y - cockpitCenterLocal.y + 0.16 * scaleFactor);
+    const pedestalGeo = new THREE.CylinderGeometry(
+      0.075 * scaleFactor,
+      0.095 * scaleFactor,
+      pedestalHeight,
+      14,
+    );
+    const pedestalMat = new THREE.MeshStandardMaterial({ color: 0xe6e9ed, roughness: 0.35, metalness: 0.12 });
+    const hubBossGeo = new THREE.CylinderGeometry(0.042 * scaleFactor, 0.042 * scaleFactor, 0.16 * scaleFactor, 12);
+    hubBossGeo.rotateX(Math.PI / 2);
+    disposables.push(pedestalGeo, pedestalMat, hubBossGeo);
+
+    const pedestalCol = new THREE.Mesh(pedestalGeo, pedestalMat);
+    pedestalCol.position.set(
+      0,
+      cockpitCenterLocal.y + pedestalHeight * 0.5 - 0.05 * scaleFactor,
+      wheelHubLocal.z - 0.14 * scaleFactor,
+    );
+    const hubBoss = new THREE.Mesh(hubBossGeo, stainlessMat);
+    hubBoss.position.set(0, wheelHubLocal.y, wheelHubLocal.z - 0.07 * scaleFactor);
+    exteriorRiggingGroup.add(pedestalCol, hubBoss);
+
     const wheelGroup = new THREE.Group();
-    wheelGroup.position.copy(cockpitCenterLocal).add(new THREE.Vector3(0, 0.67 * scaleFactor, 0.34 * scaleFactor));
-    const wheelRimGeo = new THREE.TorusGeometry(0.36 * scaleFactor, 0.021 * scaleFactor, 10, 28);
-    const wheelHubGeo = new THREE.SphereGeometry(0.045 * scaleFactor, 10, 8);
-    const wheelSpokeGeo = new THREE.CylinderGeometry(0.012 * scaleFactor, 0.012 * scaleFactor, 0.34 * scaleFactor, 7);
+    wheelGroup.position.copy(wheelHubLocal);
+    const wheelR = Math.min(0.48, 0.25 * scaleFactor);
+    const wheelRimGeo = new THREE.TorusGeometry(wheelR, 0.02, 10, 28);
+    const wheelHubGeo = new THREE.SphereGeometry(0.044, 10, 8);
+    const wheelSpokeGeo = new THREE.CylinderGeometry(0.011, 0.011, wheelR * 1.92, 7);
     disposables.push(wheelRimGeo, wheelHubGeo, wheelSpokeGeo);
     const wheelRim = new THREE.Mesh(wheelRimGeo, stainlessMat);
     const wheelHub = new THREE.Mesh(wheelHubGeo, brassMat);
     wheelGroup.add(wheelRim, wheelHub);
-    for (let spoke = 0; spoke < 6; spoke++) {
+    for (let spoke = 0; spoke < 3; spoke++) {
       const spokeMesh = new THREE.Mesh(wheelSpokeGeo, stainlessMat);
       spokeMesh.rotation.z = (spoke * Math.PI) / 3;
       wheelGroup.add(spokeMesh);
     }
-    hullPivot.add(wheelGroup);
+    exteriorRiggingGroup.add(wheelGroup);
     helmControlMesh = wheelGroup;
   } else {
     const tillerGroup = new THREE.Group();
@@ -931,13 +954,15 @@ export function buildSailboatModel(
     grip.position.set(0, 0.02 * scaleFactor, -0.98 * scaleFactor);
     tillerGroup.add(tiller, grip);
     tillerGroup.position.copy(rudderPosLocal);
-    hullPivot.add(tillerGroup);
+    exteriorRiggingGroup.add(tillerGroup);
     helmControlMesh = tillerGroup;
   }
 
   // Real-time cockpit helm repeater mounted below eye sightline, facing aft (+Z) toward the helmsman.
-  const helmHousingGeo = new THREE.BoxGeometry(0.36 * scaleFactor, 0.22 * scaleFactor, 0.048 * scaleFactor);
-  const helmScreenGeo = new THREE.PlaneGeometry(0.32 * scaleFactor, 0.18 * scaleFactor);
+  const helmW = (spec.hasWheel ? 0.28 : 0.36) * scaleFactor;
+  const helmH = (spec.hasWheel ? 0.17 : 0.22) * scaleFactor;
+  const helmHousingGeo = new THREE.BoxGeometry(helmW, helmH, 0.044 * scaleFactor);
+  const helmScreenGeo = new THREE.PlaneGeometry(helmW * 0.89, helmH * 0.82);
   const helmHousingMat = new THREE.MeshStandardMaterial({ color: 0x111a21, roughness: 0.34, metalness: 0.5 });
   const helmScreenMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -950,15 +975,19 @@ export function buildSailboatModel(
   disposables.push(helmHousingGeo, helmScreenGeo, helmHousingMat, helmScreenMat);
   const helmDisplay = new THREE.Mesh(helmHousingGeo, helmHousingMat);
   if (spec.hasWheel) {
-    // Pedestal MFD pod tucked neatly ahead of the wheel, angled upward toward helmsman
-    helmDisplay.position.copy(cockpitCenterLocal).add(new THREE.Vector3(0, 0.72 * scaleFactor, 0.04 * scaleFactor));
+    // Pedestal MFD pod tucked neatly ahead of the wheel guard, well below helmsman sightline
+    helmDisplay.position.set(
+      0,
+      wheelHubLocal.y + 0.15 * scaleFactor,
+      wheelHubLocal.z - 0.27 * scaleFactor,
+    );
     helmDisplay.rotation.x = -0.46;
   } else {
     // Companionway bulkhead repeater mounted starboard of the binnacle compass, strictly below eye sightline
     helmDisplay.position.copy(cockpitCenterLocal).add(new THREE.Vector3(0.18 * scaleFactor, 0.18 * scaleFactor, -0.64 * scaleFactor));
     helmDisplay.rotation.x = -0.38;
   }
-  hullPivot.add(helmDisplay);
+  exteriorRiggingGroup.add(helmDisplay);
   const helmScreen = new THREE.Mesh(helmScreenGeo, helmScreenMat);
   helmScreen.position.set(0, 0, 0.026 * scaleFactor);
   helmDisplay.add(helmScreen);
@@ -977,7 +1006,7 @@ export function buildSailboatModel(
     const knob = new THREE.Mesh(winchKnobGeo, podDarkMat);
     knob.position.set(0.19 * scaleFactor, 0.085 * scaleFactor, 0);
     group.add(drum, crank, knob);
-    hullPivot.add(group);
+    exteriorRiggingGroup.add(group);
     registerInteractive(group, action, label);
     return group;
   };
@@ -991,7 +1020,7 @@ export function buildSailboatModel(
   );
   const vaneGroup = new THREE.Group();
   vaneGroup.position.copy(transomMountLocal);
-  hullPivot.add(vaneGroup);
+  exteriorRiggingGroup.add(vaneGroup);
 
   const vanePostGeo = new THREE.CylinderGeometry(0.014 * scaleFactor, 0.016 * scaleFactor, 0.42 * scaleFactor, 8);
   const vaneGeo = new THREE.BoxGeometry(0.014 * scaleFactor, 0.22 * scaleFactor, 0.11 * scaleFactor);
@@ -1020,7 +1049,7 @@ export function buildSailboatModel(
     forestayTackLocal.y - 0.03 * scaleFactor,
     forestayTackLocal.z + 0.08 * scaleFactor,
   );
-  hullPivot.add(anchorGroup);
+  exteriorRiggingGroup.add(anchorGroup);
   registerInteractive(anchorGroup, 'toggle-anchor', 'Bow Anchor & Windlass');
 
   const chainGeo = new THREE.BufferGeometry().setFromPoints([
@@ -1031,178 +1060,30 @@ export function buildSailboatModel(
   disposables.push(chainGeo, chainMat);
   const anchorChainLine = new THREE.Line(chainGeo, chainMat);
   anchorChainLine.visible = false;
-  hullPivot.add(anchorChainLine);
+  exteriorRiggingGroup.add(anchorChainLine);
 
-  // Camera anchors in boat-local space matching the supplied GLB cockpit and companionway.
+  // Camera anchors: helm follows GLB cockpit; cabin uses standalone proceduralCabin room.
   const helmEyeLocal = rawToLocal(raw.helmEyeRaw[0], raw.helmEyeRaw[1], raw.helmEyeRaw[2]);
   const helmLookLocal = rawToLocal(raw.helmLookRaw[0], raw.helmLookRaw[1], raw.helmLookRaw[2]);
-  const cabinEyeLocal = rawToLocal(raw.cabinEyeRaw[0], raw.cabinEyeRaw[1], raw.cabinEyeRaw[2]);
-  const cabinLookLocal = rawToLocal(raw.cabinLookRaw[0], raw.cabinLookRaw[1], raw.cabinLookRaw[2]);
 
-  // Procedural cabin furnishings tucked cleanly inside the hull interior beneath the coachroof.
-  const cabinLength = Math.min(L * 0.42, Math.max(0.85 * scaleFactor, Math.abs(cabinEyeLocal.z - cabinLookLocal.z) * 0.48));
-  const cabinWidth = Math.min(B * 0.48, 1.25 * scaleFactor);
-  const cabinCenterZ = (cabinEyeLocal.z + cabinLookLocal.z) * 0.5;
-  const cabinFloorY = 0.05 * scaleFactor;
-  const cabinInterior = new THREE.Group();
-  cabinInterior.position.set(0, cabinFloorY, cabinCenterZ);
-  cabinInterior.scale.set(
-    meta.shipFamily === 'j80' ? 0.84 : 0.96,
-    meta.shipFamily === 'j80' ? 0.62 : 0.9,
-    1.0,
-  );
-  hullPivot.add(cabinInterior);
-
-  const cabinWoodMat = new THREE.MeshStandardMaterial({ color: 0x64452f, roughness: 0.72 });
-  const cabinTeakMat = new THREE.MeshStandardMaterial({ color: 0x98734b, roughness: 0.76 });
-  const berthMat = new THREE.MeshStandardMaterial({ color: 0xc5c8c2, roughness: 0.9 });
-  const switchPanelMat = new THREE.MeshStandardMaterial({ map: textures.switchPanel, roughness: 0.48, metalness: 0.2 });
-  const plotterMat = new THREE.MeshStandardMaterial({
-    map: textures.chartPlotterTex,
-    emissiveMap: textures.chartPlotterTex,
-    emissive: 0xffffff,
-    emissiveIntensity: 0.55,
-    roughness: 0.24,
-  });
-  disposables.push(cabinWoodMat, cabinTeakMat, berthMat, switchPanelMat, plotterMat);
-
-  const addCabinPart = (
-    geometry: THREE.BufferGeometry,
-    material: THREE.Material,
-    position: THREE.Vector3,
-  ): THREE.Mesh => {
-    disposables.push(geometry);
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.copy(position);
-    mesh.castShadow = !isSoftwareGl;
-    mesh.receiveShadow = !isSoftwareGl;
-    cabinInterior.add(mesh);
-    return mesh;
-  };
-
-  const cabinFloorGeo = new THREE.BoxGeometry(cabinWidth * 0.88, 0.045 * scaleFactor, cabinLength * 0.92);
-  addCabinPart(cabinFloorGeo, cabinTeakMat, new THREE.Vector3(0, 0.02 * scaleFactor, 0));
-
-  // Port and starboard settees double as berths, leaving a center passage to the companionway.
-  for (const side of [-1, 1]) {
-    const berthGeo = new THREE.BoxGeometry(cabinWidth * 0.34, 0.15 * scaleFactor, cabinLength * 0.48);
-    addCabinPart(
-      berthGeo,
-      berthMat,
-      new THREE.Vector3(side * cabinWidth * 0.285, 0.12 * scaleFactor, -cabinLength * 0.11),
-    );
-    const berthBaseGeo = new THREE.BoxGeometry(cabinWidth * 0.35, 0.22 * scaleFactor, cabinLength * 0.5);
-    addCabinPart(
-      berthBaseGeo,
-      cabinWoodMat,
-      new THREE.Vector3(side * cabinWidth * 0.285, 0.015 * scaleFactor, -cabinLength * 0.11),
-    );
-  }
-
-  // Forward V-berth cushions and a low divider mark the forepeak.
-  for (const side of [-1, 1]) {
-    const vBerthGeo = new THREE.BoxGeometry(cabinWidth * 0.30, 0.13 * scaleFactor, cabinLength * 0.30);
-    const vBerth = addCabinPart(
-      vBerthGeo,
-      berthMat,
-      new THREE.Vector3(side * cabinWidth * 0.19, 0.16 * scaleFactor, -cabinLength * 0.32),
-    );
-    vBerth.rotation.y = side * 0.17;
-  }
-
-  // Port navigation table with a live chart repeater; starboard galley with sink and cooker.
-  const navTableGeo = new THREE.BoxGeometry(cabinWidth * 0.35, 0.075 * scaleFactor, cabinLength * 0.22);
-  addCabinPart(navTableGeo, cabinWoodMat, new THREE.Vector3(-cabinWidth * 0.28, 0.48 * scaleFactor, cabinLength * 0.24));
-  const navScreenGeo = new THREE.PlaneGeometry(cabinWidth * 0.25, cabinLength * 0.15);
-  const navScreen = addCabinPart(
-    navScreenGeo,
-    plotterMat,
-    new THREE.Vector3(-cabinWidth * 0.28, 0.525 * scaleFactor, cabinLength * 0.24),
-  );
-  navScreen.rotation.x = -Math.PI / 2;
-  registerInteractive(navScreen, 'toggle-instruments', 'Cabin Chart Plotter');
-
-  const galleyCounterGeo = new THREE.BoxGeometry(cabinWidth * 0.34, 0.08 * scaleFactor, cabinLength * 0.26);
-  addCabinPart(galleyCounterGeo, cabinWoodMat, new THREE.Vector3(cabinWidth * 0.28, 0.48 * scaleFactor, cabinLength * 0.18));
-  const sinkGeo = new THREE.BoxGeometry(cabinWidth * 0.12, 0.035 * scaleFactor, cabinLength * 0.11);
-  addCabinPart(sinkGeo, stainlessMat, new THREE.Vector3(cabinWidth * 0.30, 0.54 * scaleFactor, cabinLength * 0.23));
-  const stoveGeo = new THREE.BoxGeometry(cabinWidth * 0.16, 0.025 * scaleFactor, cabinLength * 0.12);
-  addCabinPart(stoveGeo, stainlessMat, new THREE.Vector3(cabinWidth * 0.27, 0.54 * scaleFactor, cabinLength * 0.08));
-  const burnerGeo = new THREE.CylinderGeometry(0.035 * scaleFactor, 0.035 * scaleFactor, 0.018 * scaleFactor, 12);
-  addCabinPart(burnerGeo, podDarkMat, new THREE.Vector3(cabinWidth * 0.23, 0.56 * scaleFactor, cabinLength * 0.08));
-  addCabinPart(burnerGeo.clone(), podDarkMat, new THREE.Vector3(cabinWidth * 0.31, 0.56 * scaleFactor, cabinLength * 0.08));
-
-  const fridgeGeo = new THREE.BoxGeometry(cabinWidth * 0.16, 0.28 * scaleFactor, cabinLength * 0.16);
-  const fridge = addCabinPart(fridgeGeo, podDarkMat, new THREE.Vector3(cabinWidth * 0.30, 0.20 * scaleFactor, cabinLength * 0.32));
-  registerInteractive(fridge, 'toggle-fridge', '12V Galley Fridge & Provisions');
-
-  const vhfGeo = new THREE.BoxGeometry(cabinWidth * 0.15, 0.14 * scaleFactor, 0.06 * scaleFactor);
-  const vhf = addCabinPart(vhfGeo, podDarkMat, new THREE.Vector3(cabinWidth * 0.43, 0.68 * scaleFactor, cabinLength * 0.29));
-  vhf.rotation.y = -Math.PI / 2;
-  registerInteractive(vhf, 'toggle-vhf', 'VHF Radio');
-  const vhfScreenGeo = new THREE.PlaneGeometry(cabinWidth * 0.12, 0.10 * scaleFactor);
-  const vhfScreen = addCabinPart(
-    vhfScreenGeo,
+  const {
+    cabinRoomGroup,
+    cabinEyeLocal,
+    cabinLookLocal,
+    cabinLight,
+    cabinLampMat,
     vhfScreenMat,
-    new THREE.Vector3(cabinWidth * 0.395, 0.68 * scaleFactor, cabinLength * 0.29),
-  );
-  vhfScreen.rotation.y = -Math.PI / 2;
+    windvaneBtnMat,
+    breakerMeshes,
+  } = buildProceduralCabin(textures, isSoftwareGl, disposables, registerInteractive);
+  hullPivot.add(cabinRoomGroup);
 
-  // Port 12V breaker panel with independent switches bound to the simulation state.
-  const breakerPanelGeo = new THREE.PlaneGeometry(cabinWidth * 0.22, 0.28 * scaleFactor);
-  const breakerPanel = addCabinPart(
-    breakerPanelGeo,
-    switchPanelMat,
-    new THREE.Vector3(-cabinWidth * 0.43, 0.67 * scaleFactor, cabinLength * 0.28),
-  );
-  breakerPanel.rotation.y = Math.PI / 2;
-  const breakerMeshes: Record<string, THREE.Mesh> = {};
-  const breakerActions: Array<{ key: string; action: InteractiveAction; label: string }> = [
-    { key: 'navLights', action: 'toggle-nav-lights', label: 'Breaker: Navigation Lights' },
-    { key: 'cabinLights', action: 'toggle-cabin-lights', label: 'Breaker: Cabin Lights' },
-    { key: 'vhfRadio', action: 'toggle-vhf', label: 'Breaker: VHF Radio' },
-    { key: 'fridgeOn', action: 'toggle-fridge', label: 'Breaker: Galley Fridge' },
-    { key: 'bilgePump', action: 'toggle-bilge', label: 'Breaker: Bilge Pump' },
-    { key: 'instruments', action: 'toggle-instruments', label: 'Breaker: Navigation Instruments' },
-  ];
-  breakerActions.forEach(({ key, action, label }, index) => {
-    const switchGeo = new THREE.BoxGeometry(0.052 * scaleFactor, 0.056 * scaleFactor, 0.05 * scaleFactor);
-    const switchMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.25 });
-    disposables.push(switchMat);
-    const switchMesh = addCabinPart(
-      switchGeo,
-      switchMat,
-      new THREE.Vector3(-cabinWidth * 0.35, (0.76 - index * 0.085) * scaleFactor, cabinLength * 0.28),
-    );
-    switchMesh.rotation.y = Math.PI / 2;
-    breakerMeshes[key] = switchMesh;
-    registerInteractive(switchMesh, action, label);
-  });
-
-  // Three-button autopilot head and a warm companionway dome lamp.
-  const autopilotGeo = new THREE.BoxGeometry(0.20 * scaleFactor, 0.08 * scaleFactor, 0.09 * scaleFactor);
-  const autopilot = addCabinPart(autopilotGeo, podDarkMat, new THREE.Vector3(0, 0.34 * scaleFactor, cabinLength * 0.30));
-  const autopilotActions: Array<{ x: number; action: InteractiveAction; label: string; color: number }> = [
-    { x: -0.07, action: 'steer-port-5', label: 'Autopilot: Steer Port -5°', color: 0x38bdf8 },
-    { x: 0, action: 'toggle-windvane', label: 'Autopilot: Windvane Clutch', color: 0x10b981 },
-    { x: 0.07, action: 'steer-stbd-5', label: 'Autopilot: Steer Starboard +5°', color: 0xf59e0b },
-  ];
-  autopilotActions.forEach(({ x, action, label, color }) => {
-    const buttonGeo = new THREE.CylinderGeometry(0.025 * scaleFactor, 0.025 * scaleFactor, 0.018 * scaleFactor, 10);
-    const buttonMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.28, roughness: 0.38 });
-    disposables.push(buttonMat);
-    const button = new THREE.Mesh(buttonGeo, buttonMat);
-    button.position.set(x * scaleFactor, 0.39 * scaleFactor, cabinLength * 0.30);
-    cabinInterior.add(button);
-    registerInteractive(button, action, label);
-  });
-
-  const cabinLampGeo = new THREE.CylinderGeometry(0.065 * scaleFactor, 0.065 * scaleFactor, 0.035 * scaleFactor, 14);
-  const cabinLamp = addCabinPart(cabinLampGeo, cabinLampMat, new THREE.Vector3(0, 0.84 * scaleFactor, -cabinLength * 0.04));
-  registerInteractive(cabinLamp, 'toggle-cabin-lights', 'Cabin Dome Light');
-  const cabinLight = new THREE.PointLight(0xffcb7d, 0.9, 4.5 * scaleFactor, 1.4);
-  cabinLight.position.set(0, 0.80 * scaleFactor, -cabinLength * 0.04);
-  cabinInterior.add(cabinLight);
+  const setViewMode = (mode: CameraViewMode) => {
+    const inCabin = mode === 'first-person-cabin';
+    exteriorHolder.visible = !inCabin;
+    exteriorRiggingGroup.visible = !inCabin;
+    cabinRoomGroup.visible = inCabin;
+  };
 
   return {
     root,
@@ -1246,6 +1127,7 @@ export function buildSailboatModel(
     exteriorModelId,
     jibStayAxis,
     staysailStayAxis,
+    setViewMode,
     isExteriorReady: () => exteriorReady,
     dispose: () => {
       disposed = true;

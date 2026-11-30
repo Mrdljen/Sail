@@ -8,7 +8,9 @@ import {
   computeDepthAtPassage,
   computeSailForces,
   createInitialSimulationState,
+  CURRENT_SAVE_VERSION,
   deployOrRaiseAnchor,
+  estimatePassageStock,
   FIXED_PHYSICS_DT,
   getOptimalSheetPct,
   getRealismProfile,
@@ -18,9 +20,15 @@ import {
   simulateWatchSleep,
   stepSimulation,
   switchOrPurchaseBoat,
+  topUpLockerForPassage,
   updateAnchorAndTide,
   updateVesselCfg,
 } from './physics';
+import {
+  advanceWindSeaState,
+  computeBeaufortWindSeaGain,
+  createInitialWindSeaState,
+} from './oceanConfig';
 import { BOAT_ORDER, BOAT_SPECS, generatePortContracts } from './boats';
 import { evaluateFoilCoefficients } from './foilPhysics';
 import { buildNmeaSentences } from './nmea';
@@ -135,7 +143,7 @@ test('Fixed-timestep determinism & v1 save migration restores boat model mapping
     weather: { phase: 'trade-winds', trueWindSpeedKts: 15 },
   };
   const migrated = migrateSaveState(legacyV1);
-  assert.equal(migrated.saveVersion, 3);
+  assert.equal(migrated.saveVersion, CURRENT_SAVE_VERSION);
   assert.equal(migrated.exteriorModelId, 'j80-hq');
   assert.equal(migrated.passage.xNm, 42);
   assert.ok(migrated.surgeVelMs > 2.0);
@@ -144,25 +152,34 @@ test('Fixed-timestep determinism & v1 save migration restores boat model mapping
   assert.equal(migratedModelOverride.exteriorModelId, 'sergei-lite');
 });
 
-test('Croatian ports stay in their regional network for expeditions and coastal depths', () => {
+test('Croatian ports stay in their 7-port regional network for expeditions and EMODnet depths', () => {
   const contracts = generatePortContracts('croatia-zadar', 'croatia-dubrovnik', 'elan-19');
-  const croatianHubIds = new Set(['croatia-zadar', 'croatia-split', 'croatia-dubrovnik']);
+  const croatianHubIds = new Set([
+    'croatia-zadar',
+    'croatia-kornati',
+    'croatia-sibenik',
+    'croatia-split',
+    'croatia-hvar',
+    'croatia-korcula',
+    'croatia-dubrovnik',
+  ]);
   assert.ok(contracts.every((contract) => croatianHubIds.has(contract.fromHubId)));
   assert.ok(contracts.every((contract) => croatianHubIds.has(contract.toHubId)));
-  assert.equal(contracts[2].toHubId, 'croatia-split');
+  assert.equal(contracts[2].toHubId, 'croatia-kornati');
 
   const seaRouteDepth = computeDepthAtPassage(0.25, 0, 154, 'croatia-zadar', 'croatia-dubrovnik');
   const onLandDepth = computeDepthAtPassage(6.5, 0, 154, 'croatia-zadar', 'croatia-dubrovnik');
-  assert.equal(seaRouteDepth, 20);
+  assert.ok(seaRouteDepth >= 4 && seaRouteDepth < 250, `Expected EMODnet sea depth >= 4 m, got ${seaRouteDepth}`);
   assert.equal(onLandDepth, 0);
 
   // Every directed Croatian passage starts in water and sails forward cleanly without immediate grounding
   const croatiaHubs = HANDCRAFTED_HUBS.filter((h) => h.routeNetwork === 'croatia-adriatic');
+  assert.equal(croatiaHubs.length, 7);
   for (const from of croatiaHubs) {
     for (const to of croatiaHubs) {
       if (from.id === to.id) continue;
       let s = createInitialSimulationState('elan-19', from, to);
-      assert.equal(s.passage.depthM, 20, `${from.id}->${to.id} spawns in water`);
+      assert.ok(s.passage.depthM >= 4, `${from.id}->${to.id} spawns in navigable water (got ${s.passage.depthM}m)`);
       for (let i = 0; i < 60; i++) s = stepSimulation(s, FIXED_PHYSICS_DT);
       assert.equal(s.passage.groundingCount, 0, `${from.id}->${to.id} sails cleanly off start without grounding`);
       assert.ok(s.passage.distanceSailedNm > 0, `${from.id}->${to.id} makes headway on launch`);
@@ -173,23 +190,36 @@ test('Croatian ports stay in their regional network for expeditions and coastal 
   const zadar = croatiaHubs.find((h) => h.id === 'croatia-zadar')!;
   const split = croatiaHubs.find((h) => h.id === 'croatia-split')!;
   let grounded = createInitialSimulationState('elan-19', zadar, split);
-  grounded.passage.xNm = 6.1;
+  grounded.passage.xNm = 5.49;
   grounded.passage.zNm = 0;
-  grounded.headingDeg = 120; // drive toward island boundary
+  grounded.headingDeg = 125; // drive toward island boundary at xNm ~ 5.5
   grounded.surgeVelMs = 2.8;
   grounded.boatSpeedKts = 5.4;
+  grounded.timeCompression = 10;
   grounded = stepSimulation(grounded, 0.25);
+  assert.ok(grounded.passage.groundingCount > 0, 'Vessel detects shoreline grounding on contact');
   assert.ok(grounded.surgeVelMs <= 0.35 + 1e-6, 'Impact damps speed safely without negative/locked glitch');
 
-  // Steer cleanly into open water (reciprocal 300°), trim sails, and confirm vessel regains sailing headway without sticking
-  grounded.headingDeg = 300;
+  // Steer cleanly into open SW water (-zNm channel on 215° broad reach) and confirm vessel regains headway
+  grounded.timeCompression = 1;
+  grounded.headingDeg = 215;
   grounded.autopilotMode = 'compass';
-  grounded.autopilotTargetDeg = 300;
-  grounded.mainsheetPct = 68;
-  grounded.jibsheetPct = 68;
+  grounded.autopilotTargetDeg = 215;
+  grounded.mainsheetPct = 52;
+  grounded.jibsheetPct = 52;
   for (let i = 0; i < 60; i++) grounded = stepSimulation(grounded, 0.25);
-  assert.equal(grounded.passage.depthM, 20, 'Vessel remains in navigable water after steering seaward');
+  assert.ok(grounded.passage.depthM >= 4, `Vessel remains in navigable water after steering seaward (got ${grounded.passage.depthM}m)`);
   assert.ok(grounded.boatSpeedKts > 2.0, `Expected vessel to sail off shore cleanly, got ${grounded.boatSpeedKts.toFixed(2)} kt`);
+
+  // Verify Split -> Hvar (~179° South) sails along its facing bow vector & reduces remaining distance
+  const hvar = croatiaHubs.find((h) => h.id === 'croatia-hvar')!;
+  let splitHvar = createInitialSimulationState('elan-19', split, hvar);
+  const startX = splitHvar.passage.xNm;
+  const startRem = splitHvar.passage.totalDistanceNm - startX;
+  splitHvar.timeCompression = 10;
+  for (let i = 0; i < 60; i++) splitHvar = stepSimulation(splitHvar, FIXED_PHYSICS_DT);
+  assert.ok(splitHvar.passage.xNm > startX + 0.01, `Split->Hvar must advance along bow toward Hvar (xNm ${startX.toFixed(3)} -> ${splitHvar.passage.xNm.toFixed(3)})`);
+  assert.ok(splitHvar.passage.totalDistanceNm - splitHvar.passage.xNm < startRem - 0.01);
 });
 
 test('Electrical solar charges in daytime and fridge consumes power', () => {
@@ -422,3 +452,37 @@ test('Equipment chaining: low rigging (<35%) accelerates storm fatigue and warm 
   assert.ok(afterWarm.alertMessage?.toLowerCase().includes('fridge') || afterWarm.alertMessage?.toLowerCase().includes('spoil'));
 });
 
+test('Guided Voyage Locker flags shortages, tops up tanks/food/LPG, and lags wind-sea smoothly', () => {
+  const zadar = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-zadar')!;
+  const dubrovnik = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-dubrovnik')!;
+  let state = createInitialSimulationState('contessa-32', zadar, dubrovnik);
+  state.inventory.coins = 500;
+  state.electrical.waterLiters = 10;
+  state.electrical.dryFoodDays = 0.4;
+  state.electrical.chilledFoodDays = 0.2;
+  state.electrical.provisionsDays = 0.6;
+  state.electrical.fuelLiters = 5;
+  state.electrical.cookingGasPct = 10;
+
+  const estBefore = estimatePassageStock(state);
+  assert.equal(estBefore.ready, false);
+  assert.ok(estBefore.shortages.length >= 3);
+  assert.ok(estBefore.topUpCostCr > 0);
+
+  const topped = topUpLockerForPassage(state);
+  const estAfter = estimatePassageStock(topped);
+  assert.ok(topped.electrical.waterLiters >= estBefore.waterNeededL);
+  assert.ok(topped.electrical.provisionsDays >= estBefore.dryFoodNeededDays);
+  assert.ok((topped.electrical.fuelLiters ?? 0) >= estBefore.fuelNeededL);
+  assert.ok((topped.electrical.cookingGasPct ?? 0) >= estBefore.gasNeededPct);
+  assert.equal(estAfter.shortages.filter((s) => !s.includes('Spare')).length, 0);
+
+  // Wind-sea angular lag caps turn rate to <= 0.015 rad/s and Beaufort gain scales monotonically
+  const ws0 = createInitialWindSeaState(45, 12);
+  const ang0 = Math.atan2(ws0.windSeaSin, ws0.windSeaCos);
+  const ws1 = advanceWindSeaState(ws0, 225, 28, 1.5, -0.5, 1.0);
+  const ang1 = Math.atan2(ws1.windSeaSin, ws1.windSeaCos);
+  const turnDiff = Math.abs(((ang1 - ang0 + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+  assert.ok(turnDiff <= 0.015 + 1e-6, `Expected <= 0.015 rad/s lag cap, got ${turnDiff}`);
+  assert.ok(computeBeaufortWindSeaGain(28) > computeBeaufortWindSeaGain(8));
+});

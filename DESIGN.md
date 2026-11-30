@@ -3,7 +3,7 @@
 ## 1. Vision & Core Experience
 **Meridian Passage** is a 3D ocean-sailing and coastal-cruising simulator built in TypeScript, React, Tailwind CSS, and Three.js (WebGL2). It combines grounded yacht aerodynamics, naval-architecture hydrodynamics, real-feel sensory cues (heel, sail flutter, ratchet pawls, ocean heave/pitch/roll), authentic marine instrumentation, walk-in procedural yacht cabins, and two navigable worlds:
 1. **Trade-Wind Global Network** — 28 iconic cruising hubs spanning the Atlantic, Panama Canal, South Pacific ("Coconut Milk Run"), Indian Ocean, and the Three Great Capes, plus seeded procedural intermediate atolls.
-2. **Croatian Adriatic Network** — A regional coastal & island passage network linking **Zadar**, **Split**, and **Dubrovnik** along the Dalmatian archipelago with geographically projected shoreline collision and 3D karst/limestone coastal terrain.
+2. **Croatian Adriatic Network** — A 7-port regional coastal & island passage network linking **Zadar**, **Kornati**, **Šibenik**, **Split**, **Hvar**, **Korčula**, and **Dubrovnik** along the Dalmatian archipelago with OpenStreetMap shoreline polygons, EMODnet bathymetry, recognizable Adriatic landmarks, and horizontally bedded limestone terrain.
 
 ### Design Pillars
 - **Feel Over Clutter**: Skippers read heel, sail luffing, winch clicks, and water motion as much as numbers. The HUD remains calm, tabular, and **minimizable** so the ocean and vessel take center stage.
@@ -22,14 +22,14 @@
   - Dual terrain LODs (`near` 112-segment & `far` 28-segment with 440/500 m hysteresis) plus instanced trees, coastal boulders, stone piers, breakwaters, regional terracotta/pastel townhouses, lighthouses, and moored harbor vessels.
   - **Harbor Clearance & Shore Detail**: Island origin offsets (`SHORELINE_CLEARANCE_M = 114`, tucked port origin at `portCoastX - 28`) guarantee all 28 hubs start and arrive offshore at least **50 m** clear of breakwaters, piers, moored boats, and outer **IALA Region A** Red/Green channel entrance buoys, while shallow-land holds prevent getting wedged ashore.
 
-### 2.2 Croatian Adriatic Coast (`src/world/croatiaCoast.js`, `src/world/croatiaTerrain.ts`)
-- **2 m Simplified Sailability Rule**:
-  - `CROATIA_MIN_SAILABLE_DEPTH_M = 2` defines the user-agreed minimum navigable water rule: shallows below 2 m are treated as non-navigable rather than requiring high-frequency seabed surveys everywhere.
-  - Natural Earth 1:10m county polygons (`croatiaCoastData.js`, Public Domain) supply exact island and mainland outlines. Open polygon water reports a nominal `20 m` depth; crossing inside any land/island polygon reports `0 m` depth, triggers a grounding event, and allows tangential coastal wall-sliding (`<= 0.5 NM` steps) plus 8-way seaward escape rather than deadlocking the hull.
-  - **Anti-Tunneling Collision Stepping**: Every movement tick samples points every `<= 0.1 NM` along the step segment (`resolveCroatiaPassageStep`), preventing fast passages or 60× time compression from jumping through narrow Dalmatian islands.
-- **3D Adriatic Terrain, Dalmatian Stone Harbors & Coastal Assets (`src/world/croatiaTerrain.ts`, `src/three/coastalAssets.ts`)**:
-  - Exact Natural Earth shoreline shingle/limestone aprons (`y = 0.22 m`) sit seamlessly under adaptive coastal heightfields (`88 m` island karst peaks, `175 m` mainland Dinaric hills) shaded with procedural limestone/earth detail textures (`coastTerrainTex`) from warm Dalmatian pebble beaches through Aleppo pine/olive maquis to pale weathered karst limestone.
-  - Procedural ashlar stone quay & bump maps (`stoneQuayTex`, `stoneQuayBump`), clay terracotta roof maps (`terracottaRoofTex`), instanced pines/karst rocks, **CC0 Kenney 3D harbor props** (`/public/assets/coastal/` — lighthouses, wooden docks, harbor roofs, rowboats, barrels, crates, lanterns, pines/palms/oaks, coastal rocks), and **IALA Region A** Red Port & Green Starboard entrance buoys enrich **Zadar**, **Split**, and **Dubrovnik** as well as Trade-Wind harbors while `findClearCroatiaSpawn(..., 75)` guarantees **≥ 75 m** clear launch water (`≥ 50 m` past piers and entrance buoys).
+### 2.2 Croatian Adriatic Coast (`src/world/croatiaCoast.js`, `src/world/croatiaBathymetry.ts`, `src/world/croatiaTerrain.ts`, `src/three/dalmatiaLandmarks.ts`)
+- **OSM Coastline + EMODnet Bathymetry + 2 m Sailability Rule**:
+  - `CROATIA_MIN_SAILABLE_DEPTH_M = 2` enforces the minimum navigable depth rule. Detailed Dalmatian islands and mainland shores derive from **OpenStreetMap (ODbL)** (`croatiaCoastData.js`) paired with **EMODnet Digital Bathymetry Mean 2022 (CC BY 4.0)** (`croatiaBathymetryData.js`), driving both `computeDepthAtPassage` soundings and a bilinear RGBA depth map (`#46c6c0` shallow turquoise → `#0a3f66` deep Adriatic blue) shared identically by Standard and Ultra Water shaders.
+  - **Adriatic Micro-Tides & Anti-Tunneling Collision**: Croatian waters use realistic Adriatic micro-tides (`0.25 m` amplitude, `0.18 kt` stream), sample movement ticks every `<= 0.1 NM` (`resolveCroatiaPassageStep`), support tangential sliding and 8-way seaward escape on contact, and guarantee `>= 50 m` clear launch water across all **42 directed routes** (`findClearCroatiaSpawn`).
+- **Dalmatian Look, Karst Relief & 7 Waterfront Harbors**:
+  - Stratified pale limestone (`#e6dfd0`→`#b8b2a6`) with horizontal bedding, *terra rossa* valley pockets, sunlit splash-zone stone ledges, bleached summer daylight (`~12:30`), warm low-sun limestone glow (`~18:20`), and atmospheric distance haze (`FogExp2`, `Sky.js`).
+  - Barren outer Kornati islands remain treeless with NW–SE parallel karst ridges and **dry-stone *suhozidi* walls**; inner Dalmatian hills & islands carry 4 distinct Mediterranean species (`Aleppo umbrella pine`, `slender dark cypress`, `silver-green olive`, `low maquis scrub`).
+  - **Recognizable Port Architecture & Harbor Life**: Distinct procedural landmarks for **Zadar** (St. Donatus Romanesque rotunda + Sea Organ steps), **Split** (Diocletian arched waterfront palace façade), **Dubrovnik** (medieval stone ramparts & round bastions), **Korčula**, **Hvar** (Fortica citadel), **Šibenik** (St. Nicholas sea fort), and **Kornati** (Piškera stone quay), complete with stern-to moored yachts (`yaw = Math.PI`), CC0 Kenney harbor props, IALA buoys, and distant Adriatic channel vessels.
 
 ---
 
@@ -104,13 +104,13 @@
 
 ## 6. Ocean Renderers, Vessel Motion & Visual Effects (`src/three/oceanScene.ts`, `src/three/ultraWater.ts`, `src/sim/oceanConfig.ts`)
 
-### 6.1 Dual-Tier Ocean Architecture
-1. **Standard Polar Spectral Ocean**: Variable-density radial polar grid (radius `1,550 m`; `< 0.8 m` spacing near hull) driven by 24 deterministic Phillips/Gerstner waves (`SPECTRAL_FIELD`), GGX sun glint, Fresnel sky reflection, subsurface scattering, wind/crest Jacobian foam, and depth-based coastal shoal tinting.
-2. **Ultra Water Ocean (WebGL2 Only, MIT `Humpalumps/Ultra-Water`)**: Unified **`SPECTRAL_FIELD`** macro wave geometry + hull-damped (`smoothstep(hullLen*0.75, hullLen*2.2, distHull)`) multi-band JONSWAP FFT chop & 4-cascade LEAN slopes, fixed camera-adaptive polar resolution (`uGridScale <= 2.6` keeping inner `< 0.5 m` vertices crisp), dynamic Kelvin V-wake chevrons driven by `boatSpeedKts`, and dry cockpit/cabin hull exclusion.
-- **Startup Frame-Time Auto-Selector & Readout**: Runs a 16-sample startup frame-time benchmark (threshold `24 ms`), auto-selecting `Ultra Water` on capable GPUs or `Standard` on slower/software GPUs, with manual override (`Auto / Standard / Ultra Water`) and toggleable live **Frame-Time Readout (`ms · fps · tier`)** in Settings.
+### 6.1 Dual-Tier Ocean Architecture & Wind-Sea/Swell Split
+1. **Standard Polar Spectral Ocean**: Variable-density radial polar grid (`1,550 m` radius) driven by `SPECTRAL_FIELD` (`8` fixed world-frame long ocean swells + `16` boat-centered Beaufort wind-sea chop waves rotating smoothly at `<= 0.015 rad/s`), GGX sun glint, Fresnel reflection, EMODnet bathymetry depth gradient (`uDepthMap`), and Jacobian foam.
+2. **Ultra Water Ocean (WebGL2 Only, MIT `Humpalumps/Ultra-Water`)**: Unified **`SPECTRAL_FIELD`** swell + wind-sea macro geometry + hull-damped multi-band JONSWAP FFT chop & 4-cascade LEAN slopes, fixed camera-adaptive polar resolution (`uGridScale <= 2.6`), shared `uDepthMap` coastal turquoise scattering, dynamic Kelvin V-wake chevrons driven by `boatSpeedKts`, and dry cockpit/cabin hull exclusion.
+- **World-Locked Coordinates & Startup Auto-Tier**: Both renderers align `uOffset` and `uRouteOriginXZ` using unified `PASSAGE_NM_TO_WORLD_M = 55` and Croatia's `-zNm` shore sign so wave crests never drift relative to shorelines. Runs a 16-sample startup frame-time benchmark (`24 ms` threshold) with manual override (`Auto / Standard / Ultra Water`) and live FPS/frame-time HUD telemetry.
 
 ### 6.2 Shared Wave Following, Hull Exclusion & Speed Cues
-- **CPU/GPU Parity (`sampleGerstnerMotion`)**: Evaluates 5 footprint points around the boat's length and beam against `SPECTRAL_FIELD` (identical on CPU, Standard ocean, and Ultra Water macro surface) to compute smoothed heave (`±1.35 m`), wave pitch (`±0.15 rad`), and wave roll (`±0.13 rad`) plus `0.025 m` waterline offset. Both oceans apply per-pixel hull exclusion inside the dry cabin & cockpit footprint.
+- **CPU/GPU Parity (`sampleGerstnerMotion`)**: Evaluates 5 footprint points around the boat's length and beam against `SPECTRAL_FIELD` + `WindSeaFieldState` (identical on CPU, Standard ocean, and Ultra Water) to compute smoothed heave (`±1.35 m`), wave pitch (`±0.15 rad`), and wave roll (`±0.13 rad`) plus `0.025 m` waterline offset.
 - **Speed & Weather Particles**: Kelvin stern foam wake (42 instanced sprites drifting aft along the wave surface above `0.6 kt`), dynamic bow spray droplets (32 particles arcing from the bow above `2.4 kt`), and squall rain streaks.
 
 ---
@@ -120,20 +120,22 @@ Synthesized continuously via Web Audio API (no external MP3/WAV asset dependenci
 - **Heel Hull/Rig Creak**: Filtered resonant creak engaging past `10°` heel and scaling smoothly up to `28°` load + wind strength.
 - **Sail Luffing / Flutter**: Band-passed `1250 Hz` modulated flutter noise audible whenever sails luff or fall into the no-go cone.
 - **Winch Ratchet Pawls**: Crisp 3-pawl metallic click sequence (`0.11 s` debounce) triggered by both HUD sheet taps and 3D cockpit winches.
+- **Coastal Proximity Atmosphere (`setCoastalProximity`)**: Subtle daylight gull calls and distant harbor bell chimes as the vessel approaches quays (`< 420 m`).
 - **Wind, Wave Wash, VHF Chime, Breaker Click, Anchor Splash**: Dynamic ambient bed responsive to true wind speed, boat speed, and rain intensity, with one-click mute.
 
 ---
 
-## 8. Economy, Maintenance & Governance
-- **Charter Contracts & Chandlery (`ChandleryModal.tsx`, `src/sim/physics.ts`)**: Earn coins delivering watertight dispatches, fragile barographs, and expedition stores across ports; purchase Dacron sail kits, stainless rigging packs, copper antifouling, AGM cells, fridge seals, provisions, or upgrade vessels across the 5-boat fleet; inspect/adjust custom `vesselCfg` hull & rig parameters.
+## 8. Economy, Guided Voyage Locker & Governance
+- **Guided Voyage Locker (`ChandleryModal.tsx`, `SailingHUD.tsx`, `src/sim/physics.ts`)**: Computes passage stock requirements (`1.25×` leg ETA) across four clear categories (**Water**, **Dry/Cold Food**, **Fuel & LPG**, **Spares**), tracks chilled-vs-dry provisions separately (`2.4×` fridge-warmth spoilage on chilled stores), surfaces shortage chips, and offers a single-click **Top Up for Passage** action alongside category filters.
+- **Charter Contracts & Fleet Upgrades**: Earn coins delivering dispatches and freight between hubs; commission or refit the 5-boat fleet; inspect/adjust custom `vesselCfg` hull & rig parameters.
 - **Tuning & Attribution Discipline**:
   - Every non-cited simulation/rendering/world constant is documented with validation criteria in `/TUNING_GUESSES.md`.
-  - All open-source algorithms, shaders, textures, and 3D models are strictly attributed with full licenses in `/THIRD_PARTY_NOTICES.md`.
+  - All open-source algorithms, geo datasets, bathymetry grids, shaders, textures, and 3D models are strictly attributed in `/THIRD_PARTY_NOTICES.md`.
 
 ---
 
 ## 9. Test Suite Architecture (`package.json`)
 To keep rapid development feedback fast without losing end-to-end rigor, tests are split into two tiers:
-- **Fast Core Suite (`npm test` / `npm run test:fast`, run on every edit)**: Executes all 56 deterministic unit, aerodynamic, hydro/polar, instrument, lesson, ocean-config, island-generation, harbor-clearance (`>= 50 m`), Croatia anti-deadlock grounding, and 2D coastline collision checks in ~3 seconds (`--test-name-pattern="^(?!.*\\[heavy\\])"`).
-- **Periodic Heavy Suite (`npm run test:periodic` or `npm run test:full`, run before releases or after physics/terrain refactors)**: Adds `[heavy]` multi-thousand-tick headless 100 NM passage integration soaks across all 3 realism modes (`physics.test.ts`) and full polygon-clipped 3D Dalmatian corridor triangulation & zero-offshore-bleed vertex sweeps (`croatiaTerrain.test.ts`).
+- **Fast Core Suite (`npm test` / `npm run test:fast`, run on every edit)**: Executes 58 deterministic unit, aerodynamic, hydro/polar, instrument, lesson, ocean-config, island-generation, harbor-clearance (`>= 50 m`), Guided Voyage Locker, wind-sea lag, Croatia anti-deadlock grounding, and 42-route OSM coastline + EMODnet bathymetry checks (`--test-name-pattern="^(?!.*\\[heavy\\])"`).
+- **Periodic Heavy Suite (`npm run test:periodic` or `npm run test:full`)**: Adds `[heavy]` multi-thousand-tick headless 100 NM passage integration soaks across all 3 realism modes (`physics.test.ts`) and full polygon-clipped 3D Dalmatian corridor triangulation, Kornati *suhozidi* wall generation, and zero-offshore-bleed vertex sweeps (`croatiaTerrain.test.ts`).
 

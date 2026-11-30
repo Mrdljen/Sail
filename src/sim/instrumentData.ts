@@ -1,4 +1,11 @@
 import type { SimulationState } from '../types/sailing';
+import { HANDCRAFTED_HUBS } from './worldHubs';
+import {
+  createCroatiaRouteFrame,
+  croatiaRouteBearingDeg,
+  croatiaRoutePositionToGeo,
+  isCroatiaPassage,
+} from '../world/croatiaCoast.js';
 
 export interface SignalKValue {
   value: number;
@@ -97,9 +104,18 @@ export const UPWIND_TARGET_MARGIN_DEG = 6;
 export function toMarineInstrumentData(state: SimulationState, noGoAngleDeg: number): MarineInstrumentData {
   const electrical = state.electrical;
   const trueWindAngleDeg = normalizeAngle180(state.weather.trueWindDirDeg - state.headingDeg);
-  const bearingToWaypointDeg = normalizeAngle360(
+  let bearingToWaypointDeg = normalizeAngle360(
     (Math.atan2(state.passage.totalDistanceNm - state.passage.xNm, state.passage.zNm) * 180) / Math.PI,
   );
+  if (isCroatiaPassage(state.passage.fromHubId, state.passage.toHubId)) {
+    const fromHub = HANDCRAFTED_HUBS.find((h) => h.id === state.passage.fromHubId);
+    const toHub = HANDCRAFTED_HUBS.find((h) => h.id === state.passage.toHubId);
+    if (fromHub && toHub && state.passage.totalDistanceNm > 0) {
+      const frame = createCroatiaRouteFrame(fromHub, toHub, state.passage.totalDistanceNm);
+      const curGeo = croatiaRoutePositionToGeo(frame, state.passage.xNm, state.passage.zNm);
+      bearingToWaypointDeg = normalizeAngle360(croatiaRouteBearingDeg(curGeo, toHub));
+    }
+  }
   const vmgDeg = normalizeAngle180(state.cogDeg - bearingToWaypointDeg);
   const targetUpwindAngleDeg = noGoAngleDeg + UPWIND_TARGET_MARGIN_DEG;
   return {

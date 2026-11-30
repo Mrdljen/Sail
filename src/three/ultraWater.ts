@@ -4,6 +4,7 @@ import {
   SPECTRAL_FIELD,
   SPECTRAL_REF_HEIGHT,
   type UltraOceanWeatherParams,
+  type WindSeaFieldState,
 } from '../sim/oceanConfig';
 
 /**
@@ -698,6 +699,9 @@ uniform float uWaveHeight;
 uniform vec3 uBoatHull;
 uniform vec4 uWaveA[N_WAVES];
 uniform vec4 uWaveB[N_WAVES];
+uniform vec4 uWindSeaRot;
+uniform vec2 uWindSeaTravel;
+uniform float uWindSeaGain;
 
 out vec3 vWorld;
 out vec2 vXZ;
@@ -717,8 +721,12 @@ void main() {
   float scale = r > ${OUTER.toFixed(1)} ? 1.0 : uGridScale;
   vec2 worldBase = cameraPosition.xz + local * scale;
   vec2 xz = worldBase + uOffset;
+  vec2 wpWind = vec2(
+    worldBase.x * uWindSeaRot.x + worldBase.y * uWindSeaRot.y,
+    worldBase.x * uWindSeaRot.z + worldBase.y * uWindSeaRot.w
+  ) + uWindSeaTravel;
 
-  // Macro displacement locked 1:1 to SPECTRAL_FIELD (exact match with CPU sampleGerstnerMotion & hull)
+  // Macro displacement locked 1:1 to SPECTRAL_FIELD (swell world-frame + wind-sea boat-centered)
   float distHull = length(worldBase);
   float farAtten = 1.0 - smoothstep(260.0, 960.0, distHull) * 0.78;
   float chopAtten = 1.0 - smoothstep(95.0, 380.0, distHull) * 0.72;
@@ -728,14 +736,20 @@ void main() {
   vec3 tx = vec3(1.0, 0.0, 0.0);
   vec3 tz = vec3(0.0, 0.0, 1.0);
   for (int i = 0; i < N_WAVES; i++) {
-    vec2 d = uWaveA[i].xy;
+    vec2 dRaw = uWaveA[i].xy;
     float k = uWaveA[i].z;
     float cSpd = uWaveA[i].w;
-    float a = uWaveB[i].x * waveScale;
+    bool isWind = uWaveB[i].w > 0.5;
+    float a = uWaveB[i].x * waveScale * (isWind ? uWindSeaGain : 1.0);
     float st = uWaveB[i].y * chopAtten;
     float ph0 = uWaveB[i].z;
 
-    float ph = k * dot(d, xz) - cSpd * uSpectralTime + ph0;
+    vec2 d = isWind
+      ? vec2(dRaw.x * uWindSeaRot.x - dRaw.y * uWindSeaRot.y, dRaw.x * uWindSeaRot.y + dRaw.y * uWindSeaRot.x)
+      : dRaw;
+    float ph = isWind
+      ? k * dot(dRaw, wpWind) - cSpd * uSpectralTime + ph0
+      : k * dot(dRaw, xz) - cSpd * uSpectralTime + ph0;
     float s = sin(ph);
     float c = cos(ph);
     float qa = st * a;
@@ -784,6 +798,11 @@ precision highp float;
 uniform sampler2D uDisp0, uDisp1, uDisp2;
 uniform sampler2D uSlope0, uSlope1, uSlope2, uSlope3;
 uniform sampler2D uFoamTex;
+uniform sampler2D uDepthMap;
+uniform vec4 uDepthBounds;
+uniform vec2 uRouteOriginXZ;
+uniform vec2 uRouteRot;
+uniform float uCabinMode;
 uniform vec4 uLength;
 uniform float uTime;
 uniform float uWaveHeight;
@@ -890,11 +909,21 @@ vec3 ultraLinearToSrgb(vec3 rgb) {
 }
 
 void main() {
-  // Per-pixel dry hull interior exclusion (identical footprint to Standard ocean)
+  // Per-pixel dry hull interior exclusion (standalone procedural cabin room or exterior hull footprint)
   vec3 bPos = (uBoatInvMatrix * vec4(vWorld, 1.0)).xyz;
   float bt = bPos.z / max(1.0, uBoatHull.x) + 0.5;
   float hullHw = glslHullHalfWidth(bt, uBoatHull.y);
-  if (
+  if (uCabinMode > 0.5) {
+    if (
+      abs(bPos.x) < 1.31 &&
+      bPos.z > -2.34 &&
+      bPos.z < 1.76 &&
+      bPos.y < 0.95 &&
+      bPos.y > -0.35
+    ) {
+      discard;
+    }
+  } else if (
     bt > 0.25 && bt < 0.85 &&
     abs(bPos.x) < hullHw * 0.36 &&
     bPos.y < 0.25 * uBoatHull.z &&
@@ -971,13 +1000,29 @@ void main() {
   }
   foam = max(foam, wakeFoam);
 
-  // Deep-ocean & coastal-shoal scatter + Atlas SSS crest translucency
+  // Deep-ocean (#0a3f66) & Dalmatian EMODnet coastal-shoal turquoise (#46c6c0) scatter + Atlas SSS crest translucency
+  vec2 dXZ = vWorld.xz - uRouteOriginXZ;
+  vec2 routeXZ = vec2(
+    dXZ.x * uRouteRot.x - dXZ.y * uRouteRot.y,
+    dXZ.x * uRouteRot.y + dXZ.y * uRouteRot.x
+  );
+  vec2 depthUv = (routeXZ - uDepthBounds.xy) * uDepthBounds.zw;
+  vec4 dSample = texture(uDepthMap, clamp(depthUv, 0.0, 1.0));
+  float inMap = step(0.0, depthUv.x) * step(depthUv.x, 1.0) * step(0.0, depthUv.y) * step(depthUv.y, 1.0);
+  float localShoal = mix(
+    uShoalMix,
+    clamp((1.0 - dSample.r * 1.45) * 0.65 + dSample.g * 0.55, 0.0, 1.0),
+    dSample.b * inMap
+  );
+
   vec3 ambient = uSkyZenith * 0.42 + uSkyHorizon * 0.58;
   vec3 sun = uSunColor * (0.35 + 0.95 * sunElev) * (1.0 - uSquallMix * 0.58);
-  vec3 deepScatter = vec3(0.008, 0.055, 0.135);
-  vec3 coastalScatter = vec3(0.024, 0.24, 0.29);
-  vec3 scatterCol = mix(deepScatter, coastalScatter, uShoalMix * 0.72);
-  vec3 inscatter = scatterCol * (ambient * 0.75 + sun * (0.28 + 0.52 * max(uSunDir.y, 0.0)));
+  vec3 deepScatter = vec3(0.005, 0.049, 0.133);
+  vec3 midChannel = vec3(0.012, 0.175, 0.285);
+  vec3 coastalScatter = vec3(0.061, 0.545, 0.515);
+  vec3 scatterCol = mix(deepScatter, midChannel, smoothstep(0.05, 0.45, localShoal));
+  scatterCol = mix(scatterCol, coastalScatter, smoothstep(0.42, 0.98, localShoal) * 0.85);
+  vec3 inscatter = scatterCol * (ambient * 0.78 + sun * (0.28 + 0.52 * max(uSunDir.y, 0.0)));
 
   float h = max(vWorld.y, 0.0);
   float k1 = uSSS.x * h * pow(clamp(dot(uSunDir, -V), 0.0, 1.0), 4.0) * pow(0.5 - 0.5 * NoL, 3.0);
@@ -1063,6 +1108,7 @@ export class UltraWaterOcean {
   public readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private sim: UltraOceanSim;
   private foamRT: THREE.WebGLRenderTarget;
+  private defaultDepthTex: THREE.DataTexture;
   private grids: [THREE.BufferGeometry, THREE.BufferGeometry];
   private material: THREE.ShaderMaterial;
   private angular: number;
@@ -1078,6 +1124,8 @@ export class UltraWaterOcean {
 
     this.foamRT = bakeFoamTarget(renderer, foamSize);
     this.sim = new UltraOceanSim(renderer, n);
+    this.defaultDepthTex = new THREE.DataTexture(new Uint8Array([240, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+    this.defaultDepthTex.needsUpdate = true;
 
     const uniforms: Record<string, THREE.IUniform> = {
       uDisp0: { value: this.sim.displacement[0] },
@@ -1088,6 +1136,11 @@ export class UltraWaterOcean {
       uSlope2: { value: this.sim.slope[2] },
       uSlope3: { value: this.sim.slope[3] },
       uFoamTex: { value: this.foamRT.texture },
+      uDepthMap: { value: this.defaultDepthTex },
+      uDepthBounds: { value: new THREE.Vector4(-5000, -5000, 1 / 10000, 1 / 10000) },
+      uRouteOriginXZ: { value: new THREE.Vector2(0, 0) },
+      uRouteRot: { value: new THREE.Vector2(1, 0) },
+      uCabinMode: { value: 0.0 },
       uLength: { value: new THREE.Vector4(...this.sim.lengths) },
       uOffset: { value: new THREE.Vector2(0, 0) },
       uGridScale: { value: 1 },
@@ -1099,6 +1152,9 @@ export class UltraWaterOcean {
       uBoatSpeed: { value: 0 },
       uWaveA: { value: SPECTRAL_FIELD.uniformA },
       uWaveB: { value: SPECTRAL_FIELD.uniformB },
+      uWindSeaRot: { value: new THREE.Vector4(1, 0, 0, 1) },
+      uWindSeaTravel: { value: new THREE.Vector2(0, 0) },
+      uWindSeaGain: { value: 1.0 },
       uSunDir: { value: new THREE.Vector3(0.4, 0.65, -0.5).normalize() },
       uSunColor: { value: new THREE.Color(0xfff1d6) },
       uSkyHorizon: { value: new THREE.Color(0x9bd2ea) },
@@ -1139,6 +1195,14 @@ export class UltraWaterOcean {
       spectralTime: number;
       waveHeightM: number;
       boatSpeedKts: number;
+      windSea: WindSeaFieldState;
+      depthMap: THREE.DataTexture | null;
+      depthBounds: THREE.Vector4;
+      routeOriginX: number;
+      routeOriginZ: number;
+      routeCos?: number;
+      routeSin?: number;
+      cabinMode?: number;
       sunDir: THREE.Vector3;
       sunColor: THREE.Color;
       skyHorizon: THREE.Color;
@@ -1161,6 +1225,11 @@ export class UltraWaterOcean {
     u.uSlope1.value = this.sim.slope[1];
     u.uSlope2.value = this.sim.slope[2];
     u.uSlope3.value = this.sim.slope[3];
+    u.uDepthMap.value = env.depthMap ?? this.defaultDepthTex;
+    (u.uDepthBounds.value as THREE.Vector4).copy(env.depthBounds);
+    (u.uRouteOriginXZ.value as THREE.Vector2).set(env.routeOriginX, env.routeOriginZ);
+    (u.uRouteRot.value as THREE.Vector2).set(env.routeCos ?? 1, env.routeSin ?? 0);
+    u.uCabinMode.value = env.cabinMode ?? 0;
 
     u.uWind.value = weatherParams.windSpeed;
     u.uTime.value = this.elapsed;
@@ -1168,6 +1237,18 @@ export class UltraWaterOcean {
     u.uWaveHeight.value = env.waveHeightM;
     u.uBoatSpeed.value = env.boatSpeedKts;
     (u.uOffset.value as THREE.Vector2).set(env.offsetX, env.offsetZ);
+    (u.uWindSeaRot.value as THREE.Vector4).set(
+      env.windSea.windSeaCos,
+      env.windSea.windSeaSin,
+      -env.windSea.windSeaSin,
+      env.windSea.windSeaCos,
+    );
+    (u.uWindSeaTravel.value as THREE.Vector2).set(
+      env.windSea.windSeaTravelU,
+      env.windSea.windSeaTravelV,
+    );
+    u.uWindSeaGain.value = env.windSea.windSeaGain;
+
     // Keep inner polar grid at full <0.5 m vertex resolution around the boat for all normal views
     u.uGridScale.value = Math.max(1.0, Math.min(2.6, Math.abs(camera.position.y) / 14));
 
@@ -1194,6 +1275,7 @@ export class UltraWaterOcean {
   public dispose(): void {
     this.sim.dispose();
     this.foamRT.dispose();
+    this.defaultDepthTex.dispose();
     this.grids[0].dispose();
     this.grids[1].dispose();
     this.material.dispose();

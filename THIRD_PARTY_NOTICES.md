@@ -65,10 +65,15 @@ This project ports specific algorithms and procedural ocean patterns from extern
    - License: MIT, distributed with the project's existing Three.js dependency.
    - `src/world/generators.ts` uses the bundled noise implementation through its documented import; no Three.js source code is copied into this project.
 
-3. **Natural Earth Croatia regions geometry**
-   - Source: https://maps.pispace.eu/data/croatia/ (Croatia 21 county polygons from Natural Earth 1:10m); upstream terms: https://www.naturalearthdata.com/about/terms-of-use/
-   - License: **Public domain** under Natural Earth's terms of use.
-   - `src/world/croatiaCoastData.js` contains the geometry only. The polygons are generalized regional land outlines, not surveyed shoreline or bathymetry data; no source code is copied.
+3. **OpenStreetMap Dalmatia Coastline & Natural Earth Inland Regions**
+   - OpenStreetMap Coastline Source: `https://download.geofabrik.de/europe/croatia-latest.osm.pbf` (extracted Dalmatian mainland and island coastline polygons in `src/world/croatiaCoastData.js`).
+   - OpenStreetMap License: **Open Database License (ODbL) 1.0**, © OpenStreetMap contributors (`https://www.openstreetmap.org/copyright`).
+   - Inland/Northern County Outlines: Natural Earth 1:10m (`https://www.naturalearthdata.com/about/terms-of-use/`, Public domain).
+
+4. **EMODnet Digital Bathymetry (Mean 2022)**
+   - Source: EMODnet Bathymetry Consortium (`https://emodnet.ec.europa.eu/en/bathymetry`), Adriatic Sea regional depth grid bundled in `src/world/croatiaBathymetryData.js`.
+   - License: **Creative Commons Attribution 4.0 International (CC BY 4.0)**.
+   - Attribution Note: Seabed depth soundings are integrated for gameplay depth gauges and shoal shading only; not for real-world navigation.
 
 ## Coastal & Harbor 3D Assets (2026-11-28)
 
