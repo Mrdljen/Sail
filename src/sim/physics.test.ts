@@ -118,12 +118,12 @@ test('5-Vessel Polar Validation: hull speeds, displacement hierarchy, and 15/25 
 });
 
 test('True 4-DOF Rigid-Body Momentum: boat carries headway inertia into irons and bleeds speed in turns', () => {
-  let state = createInitialSimulationState('contessa-32');
+  let state = createInitialSimulationState('contessa-32', HANDCRAFTED_HUBS[0], HANDCRAFTED_HUBS[1]);
   state.simRealism = 1.0;
   state.surgeVelMs = 3.2; // ~6.2 kts
   state.boatSpeedKts = 6.2;
-  // Point head to wind (heading = 25° = trueWindDirDeg)
-  state.headingDeg = 25;
+  // Point head to wind (heading = trueWindDirDeg)
+  state.headingDeg = state.weather.trueWindDirDeg;
 
   const afterOneTick = stepSimulation(state, FIXED_PHYSICS_DT);
   assert.ok(afterOneTick.boatSpeedKts > 5.8, 'Boat inertia preserves momentum over 1/60s tick instead of teleporting to 0');
@@ -146,10 +146,16 @@ test('Fixed-timestep determinism & v1 save migration restores boat model mapping
   assert.equal(migrated.saveVersion, CURRENT_SAVE_VERSION);
   assert.equal(migrated.exteriorModelId, 'j80-hq');
   assert.equal(migrated.passage.xNm, 42);
+  assert.equal(migrated.passage.totalDistanceNm, 100);
   assert.ok(migrated.surgeVelMs > 2.0);
 
   const migratedModelOverride = migrateSaveState({ ...legacyV1, exteriorModelId: 'sergei-lite' });
   assert.equal(migratedModelOverride.exteriorModelId, 'sergei-lite');
+
+  const defaultState = createInitialSimulationState('elan-19');
+  assert.equal(defaultState.passage.fromHubId, 'croatia-split');
+  assert.equal(defaultState.passage.toHubId, 'croatia-hvar');
+  assert.ok(defaultState.passage.depthM >= 4);
 });
 
 test('Croatian ports stay in their 7-port regional network for expeditions and EMODnet depths', () => {
@@ -239,7 +245,7 @@ test('Electrical solar charges in daytime and fridge consumes power', () => {
 });
 
 test('Anchoring deploys in shallow cove and swings boat with tidal stream', () => {
-  let state = createInitialSimulationState('elan-19');
+  let state = createInitialSimulationState('elan-19', HANDCRAFTED_HUBS[0], HANDCRAFTED_HUBS[1]);
   state.passage.xNm = 99.5;
   state.passage.zNm = 0;
   state.passage.depthM = 8;
@@ -256,7 +262,7 @@ test('Anchoring deploys in shallow cove and swings boat with tidal stream', () =
 });
 
 test('Chandlery purchase, locker capacity enforcement, spare repair, and 5-boat commissioning', () => {
-  let state = createInitialSimulationState('elan-19');
+  let state = createInitialSimulationState('elan-19', HANDCRAFTED_HUBS[0], HANDCRAFTED_HUBS[1]);
   state.wear.mainsail = 45;
   state.inventory.coins = 500;
   state.inventory.parts['sail-repair-kit'] = 0;
@@ -338,7 +344,7 @@ test('Non-fatal failure recovery resolves dismasting/hull/supply distress cleanl
 
 test('[heavy] Headless 100 NM Scripted-Helm Passage completes across Arcade, Cruising, and Full Sim', () => {
   for (const realism of [0.1, 0.55, 0.95]) {
-    let state = createInitialSimulationState('contessa-32');
+    let state = createInitialSimulationState('contessa-32', HANDCRAFTED_HUBS[0], HANDCRAFTED_HUBS[1]);
     state.simRealism = realism;
     state.autopilotMode = 'compass';
     state.autopilotTargetDeg = 90;
@@ -384,7 +390,7 @@ test('[heavy] Headless 100 NM Scripted-Helm Passage completes across Arcade, Cru
 });
 
 test('Sleep/watch wakes early if unreefed squall hits', () => {
-  let state = createInitialSimulationState('elan-19');
+  let state = createInitialSimulationState('elan-19', HANDCRAFTED_HUBS[0], HANDCRAFTED_HUBS[1]);
   state.autopilotMode = 'windvane';
   state.autopilotTargetDeg = -65;
   state.passage.xNm = 26;

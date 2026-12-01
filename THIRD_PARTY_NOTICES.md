@@ -85,3 +85,19 @@ This project ports specific algorithms and procedural ocean patterns from extern
      - `nature/`: `pine-tree.glb`, `oak-tree.glb`
      - `town/`: `lantern.glb`, `Textures/colormap.png`
 
+## Dalmatia Real Elevation, Land Cover & Coastal Infrastructure (2026-12-01)
+
+1. **Copernicus DEM GLO-30 (`ESA / Airbus`)**
+   - Source: Copernicus Global Digital Elevation Model GLO-30 COG (`https://copernicus-dem-30m.s3.amazonaws.com/`).
+   - License: Copernicus DEM License (free, open, attribution required: *© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved*).
+   - Usage: Sampled across Dalmatia (`42.54°N–44.24°N`, `14.78°E–18.26°E`) in `src/world/dalmatiaRealData.js` and `src/world/dalmatiaPack.ts`.
+
+2. **ESA WorldCover 10m v200 (2021)**
+   - Source: `https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/`
+   - License: **Creative Commons Attribution 4.0 International (CC BY 4.0)**, *© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium*.
+   - Usage: Tree cover, Mediterranean maquis shrubland, olive/cropland terraces, urban built-up classification, and bare karst masks in `src/world/dalmatiaRealData.js` and `src/world/croatiaTerrain.ts`.
+
+3. **OpenStreetMap Dalmatia Coastal Features (`Geofabrik Croatia Extract`)**
+   - Source: `https://download.geofabrik.de/europe/croatia-latest.osm.pbf`
+   - License: **Open Database License (ODbL) 1.0**, *© OpenStreetMap contributors* (`https://www.openstreetmap.org/copyright`).
+   - Usage: Coastal building footprints/heights/orientations, piers, quays, breakwaters, marinas, pebble beaches, and lighthouses bundled in `src/world/dalmatiaOsmData.js`.

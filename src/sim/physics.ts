@@ -175,8 +175,10 @@ export function createInitialSimulationState(
   toHub?: WorldHub,
 ): SimulationState {
   const spec = BOAT_SPECS[boatId] ?? BOAT_SPECS['elan-19'];
-  const origin = fromHub ?? HANDCRAFTED_HUBS[0];
-  const dest = toHub ?? HANDCRAFTED_HUBS[1];
+  const defaultOrigin = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-split') ?? HANDCRAFTED_HUBS[0];
+  const defaultDest = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-hvar') ?? HANDCRAFTED_HUBS[1];
+  const origin = fromHub ?? defaultOrigin;
+  const dest = toHub ?? defaultDest;
 
   const isDefaultVerticalSlice = origin.id === 'lanzarote' && dest.id === 'la-gomera';
   const totalDistanceNm = isDefaultVerticalSlice
@@ -366,7 +368,15 @@ export function migrateSaveState(rawParsed: unknown): SimulationState {
   const parsed = rawParsed as Partial<SimulationState>;
   const validBoatId: BoatId =
     parsed.boatId && parsed.boatId in BOAT_SPECS ? parsed.boatId : 'elan-19';
-  const base = createInitialSimulationState(validBoatId);
+  const parsedFrom =
+    parsed.passage?.fromHubId
+      ? HANDCRAFTED_HUBS.find((h) => h.id === parsed.passage!.fromHubId)
+      : undefined;
+  const parsedTo =
+    parsed.passage?.toHubId
+      ? HANDCRAFTED_HUBS.find((h) => h.id === parsed.passage!.toHubId)
+      : undefined;
+  const base = createInitialSimulationState(validBoatId, parsedFrom, parsedTo);
   const spec = BOAT_SPECS[validBoatId];
   const simRealism = typeof parsed.simRealism === 'number' ? clamp(parsed.simRealism, 0, 1) : base.simRealism;
   const profile = getRealismProfile(simRealism, spec.noGoAngleDeg);

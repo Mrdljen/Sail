@@ -8,6 +8,9 @@ export interface ProceduralTextureSet {
   teakBump: THREE.CanvasTexture;
   teakHollyTex: THREE.CanvasTexture;
   mahoganyColor: THREE.CanvasTexture;
+  mahoganyBump: THREE.CanvasTexture;
+  fabricCushionTex: THREE.CanvasTexture;
+  fabricCushionBump: THREE.CanvasTexture;
   nauticalChartTex: THREE.CanvasTexture;
   sailCloth: THREE.CanvasTexture;
   compassDial: THREE.CanvasTexture;
@@ -19,6 +22,7 @@ export interface ProceduralTextureSet {
   stoneQuayBump: THREE.CanvasTexture;
   terracottaRoofTex: THREE.CanvasTexture;
   coastTerrainTex: THREE.CanvasTexture;
+  coastTerrainBump: THREE.CanvasTexture;
   chartPlotterTex: THREE.CanvasTexture;
   barometerTex: THREE.CanvasTexture;
   ammeterTex: THREE.CanvasTexture;
@@ -265,111 +269,218 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   teakBump.wrapS = teakBump.wrapT = THREE.RepeatWrapping;
   teakBump.repeat.set(2, 3);
 
-  // 2. Mahogany cabin joinery
+  // 2. Satin-varnished marine mahogany joinery (fine organic grain + subtle bump)
   const mahCanvas = document.createElement('canvas');
-  mahCanvas.width = 256;
-  mahCanvas.height = 256;
+  mahCanvas.width = 512;
+  mahCanvas.height = 512;
   const mCtx = mahCanvas.getContext('2d')!;
-  mCtx.fillStyle = '#5a2c18';
-  mCtx.fillRect(0, 0, 256, 256);
-  for (let y = 0; y < 256; y += 4) {
-    mCtx.fillStyle = y % 8 === 0 ? 'rgba(35, 14, 6, 0.25)' : 'rgba(130, 68, 36, 0.18)';
-    mCtx.fillRect(0, y, 256, 2);
+  const mahBumpCanvas = document.createElement('canvas');
+  mahBumpCanvas.width = 512;
+  mahBumpCanvas.height = 512;
+  const mbCtx = mahBumpCanvas.getContext('2d')!;
+  const mahRng = mulberry32(1904);
+  mCtx.fillStyle = '#5c2c18';
+  mCtx.fillRect(0, 0, 512, 512);
+  mbCtx.fillStyle = '#909090';
+  mbCtx.fillRect(0, 0, 512, 512);
+  // Subtle wood veneer sheet tone variation
+  for (let band = 0; band < 4; band++) {
+    const bx = band * 128;
+    const toneShift = (band % 2 === 0 ? 1 : -1) * 7;
+    mCtx.fillStyle = `rgb(${94 + toneShift}, ${46 + Math.round(toneShift * 0.5)}, ${25 + Math.round(toneShift * 0.3)})`;
+    mCtx.fillRect(bx, 0, 128, 512);
+    mCtx.fillStyle = 'rgba(28, 12, 6, 0.25)';
+    mCtx.fillRect(bx, 0, 1.5, 512);
+  }
+  for (let i = 0; i < 420; i++) {
+    const y0 = mahRng() * 512;
+    const amp = 2 + mahRng() * 5;
+    const freq = 0.015 + mahRng() * 0.025;
+    const alpha = 0.05 + mahRng() * 0.09;
+    mCtx.strokeStyle = mahRng() > 0.35 ? `rgba(34, 14, 7, ${alpha})` : `rgba(146, 78, 42, ${alpha})`;
+    mCtx.lineWidth = 0.8 + mahRng() * 1.4;
+    mCtx.beginPath();
+    mbCtx.strokeStyle = `rgba(${105 + Math.round(mahRng() * 45)}, ${105 + Math.round(mahRng() * 45)}, ${105 + Math.round(mahRng() * 45)}, 0.16)`;
+    mbCtx.lineWidth = 1;
+    mbCtx.beginPath();
+    for (let x = 0; x <= 512; x += 32) {
+      const py = y0 + Math.sin(x * freq + i) * amp;
+      if (x === 0) {
+        mCtx.moveTo(x, py);
+        mbCtx.moveTo(x, py);
+      } else {
+        mCtx.lineTo(x, py);
+        mbCtx.lineTo(x, py);
+      }
+    }
+    mCtx.stroke();
+    mbCtx.stroke();
   }
   const mahoganyColor = new THREE.CanvasTexture(mahCanvas);
   mahoganyColor.colorSpace = THREE.SRGBColorSpace;
   mahoganyColor.wrapS = mahoganyColor.wrapT = THREE.RepeatWrapping;
   mahoganyColor.anisotropy = maxAnisotropy;
 
+  const mahoganyBump = new THREE.CanvasTexture(mahBumpCanvas);
+  mahoganyBump.colorSpace = THREE.NoColorSpace;
+  mahoganyBump.wrapS = mahoganyBump.wrapT = THREE.RepeatWrapping;
+  mahoganyBump.anisotropy = maxAnisotropy;
+
+  // 2a. Woven marine canvas / linen upholstery fabric & bump
+  const fabCanvas = document.createElement('canvas');
+  fabCanvas.width = 256;
+  fabCanvas.height = 256;
+  const fCtx = fabCanvas.getContext('2d')!;
+  const fabBumpCanvas = document.createElement('canvas');
+  fabBumpCanvas.width = 256;
+  fabBumpCanvas.height = 256;
+  const fbCtx = fabBumpCanvas.getContext('2d')!;
+  const fabRng = mulberry32(2841);
+  fCtx.fillStyle = '#20364f';
+  fCtx.fillRect(0, 0, 256, 256);
+  fbCtx.fillStyle = '#7e7e7e';
+  fbCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 256; i += 4) {
+    const wShift = Math.round((fabRng() - 0.5) * 14);
+    fCtx.fillStyle = `rgba(${42 + wShift}, ${68 + wShift}, ${96 + wShift}, 0.35)`;
+    fCtx.fillRect(i, 0, 2, 256);
+    fCtx.fillStyle = `rgba(${20 + wShift}, ${38 + wShift}, ${62 + wShift}, 0.32)`;
+    fCtx.fillRect(0, i, 256, 2);
+    const bVal = 115 + Math.round((fabRng() - 0.5) * 50);
+    fbCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+    fbCtx.fillRect(i, 0, 2, 256);
+    fbCtx.fillRect(0, i, 256, 2);
+  }
+  const fabricCushionTex = new THREE.CanvasTexture(fabCanvas);
+  fabricCushionTex.colorSpace = THREE.SRGBColorSpace;
+  fabricCushionTex.wrapS = fabricCushionTex.wrapT = THREE.RepeatWrapping;
+  fabricCushionTex.repeat.set(4, 4);
+  fabricCushionTex.anisotropy = maxAnisotropy;
+
+  const fabricCushionBump = new THREE.CanvasTexture(fabBumpCanvas);
+  fabricCushionBump.colorSpace = THREE.NoColorSpace;
+  fabricCushionBump.wrapS = fabricCushionBump.wrapT = THREE.RepeatWrapping;
+  fabricCushionBump.repeat.set(4, 4);
+  fabricCushionBump.anisotropy = maxAnisotropy;
+
   // 2b. Classic Cabin Sole Teak & Holly Striping
   const thCanvas = document.createElement('canvas');
   thCanvas.width = 512;
   thCanvas.height = 512;
   const thCtx = thCanvas.getContext('2d')!;
-  thCtx.fillStyle = '#8d592d';
+  thCtx.fillStyle = '#804d25';
   thCtx.fillRect(0, 0, 512, 512);
-  const solePlanks = 10;
+  const solePlanks = 12;
   const spW = 512 / solePlanks;
   for (let i = 0; i < solePlanks; i++) {
     const shade = ((i * 5) % 3) * 6 - 6;
-    thCtx.fillStyle = `rgb(${144 + shade}, ${91 + Math.round(shade * 0.7)}, ${46 + Math.round(shade * 0.5)})`;
-    thCtx.fillRect(i * spW + 5, 0, spW - 5, 512);
-    // Warm holly inlay strip
-    thCtx.fillStyle = '#e7dcc2';
-    thCtx.fillRect(i * spW, 0, 5, 512);
-    thCtx.fillStyle = 'rgba(65, 34, 14, 0.16)';
-    for (let g = 0; g < 12; g++) {
-      const gx = i * spW + 7 + ((g * 17) % (spW - 10));
-      thCtx.fillRect(gx, 0, 1.5, 512);
+    thCtx.fillStyle = `rgb(${132 + shade}, ${82 + Math.round(shade * 0.7)}, ${42 + Math.round(shade * 0.5)})`;
+    thCtx.fillRect(i * spW + 4, 0, spW - 4, 512);
+    // Subtle aged cream holly inlay strip
+    thCtx.fillStyle = '#d9ccb0';
+    thCtx.fillRect(i * spW, 0, 4, 512);
+    thCtx.fillStyle = 'rgba(55, 28, 12, 0.18)';
+    for (let g = 0; g < 14; g++) {
+      const gx = i * spW + 6 + ((g * 17) % (spW - 9));
+      thCtx.fillRect(gx, 0, 1.3, 512);
     }
   }
   const teakHollyTex = new THREE.CanvasTexture(thCanvas);
   teakHollyTex.colorSpace = THREE.SRGBColorSpace;
   teakHollyTex.wrapS = teakHollyTex.wrapT = THREE.RepeatWrapping;
-  teakHollyTex.repeat.set(1.5, 2.2);
+  teakHollyTex.repeat.set(1.6, 2.4);
   teakHollyTex.anisotropy = maxAnisotropy;
 
-  // 2c. Open Paper Nautical Chart on Cabin Navigation Desk
+  // 2c. Open Dalmatian Paper Nautical Chart on Cabin Navigation Desk (matte satin parchment)
   const chCanvas = document.createElement('canvas');
   chCanvas.width = 512;
   chCanvas.height = 384;
   const chCtx = chCanvas.getContext('2d')!;
-  chCtx.fillStyle = '#f2e8cf';
+  chCtx.fillStyle = '#dfd3b5';
   chCtx.fillRect(0, 0, 512, 384);
-  chCtx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+  // Subtle blue-tinted shallow bathymetry shelf
+  chCtx.fillStyle = 'rgba(138, 178, 194, 0.28)';
+  chCtx.fillRect(110, 48, 360, 290);
+  chCtx.strokeStyle = 'rgba(71, 85, 105, 0.34)';
   chCtx.lineWidth = 1;
   for (let x = 48; x < 512; x += 64) {
     chCtx.beginPath();
-    chCtx.moveTo(x, 12);
-    chCtx.lineTo(x, 372);
+    chCtx.moveTo(x, 14);
+    chCtx.lineTo(x, 370);
     chCtx.stroke();
   }
   for (let y = 48; y < 384; y += 64) {
     chCtx.beginPath();
-    chCtx.moveTo(12, y);
-    chCtx.lineTo(500, y);
+    chCtx.moveTo(14, y);
+    chCtx.lineTo(498, y);
     chCtx.stroke();
   }
-  // Coastal headland & bathymetry contour
-  chCtx.fillStyle = '#dfd0a8';
-  chCtx.beginPath();
-  chCtx.moveTo(0, 0);
-  chCtx.lineTo(145, 0);
-  chCtx.quadraticCurveTo(175, 95, 95, 165);
-  chCtx.quadraticCurveTo(45, 220, 0, 240);
-  chCtx.closePath();
-  chCtx.fill();
+  // Dalmatian mainland & Brač/Hvar island silhouettes
+  chCtx.fillStyle = '#cbb98d';
   chCtx.strokeStyle = '#5c4d35';
-  chCtx.lineWidth = 2;
-  chCtx.stroke();
+  chCtx.lineWidth = 1.6;
+  const drawIsland = (pts: Array<[number, number]>) => {
+    chCtx.beginPath();
+    pts.forEach(([px, py], idx) => (idx === 0 ? chCtx.moveTo(px, py) : chCtx.lineTo(px, py)));
+    chCtx.closePath();
+    chCtx.fill();
+    chCtx.stroke();
+  };
+  drawIsland([
+    [0, 0],
+    [175, 0],
+    [155, 68],
+    [118, 118],
+    [82, 165],
+    [35, 225],
+    [0, 248],
+  ]);
+  drawIsland([
+    [170, 148],
+    [290, 138],
+    [315, 162],
+    [262, 185],
+    [182, 172],
+  ]);
+  drawIsland([
+    [188, 224],
+    [360, 214],
+    [388, 232],
+    [305, 252],
+    [202, 245],
+  ]);
   // Compass rose
   chCtx.save();
-  chCtx.translate(365, 135);
-  chCtx.strokeStyle = '#991b1b';
-  chCtx.lineWidth = 1.5;
+  chCtx.translate(392, 118);
+  chCtx.strokeStyle = '#881337';
+  chCtx.lineWidth = 1.4;
   chCtx.beginPath();
-  chCtx.arc(0, 0, 48, 0, Math.PI * 2);
+  chCtx.arc(0, 0, 44, 0, Math.PI * 2);
   chCtx.stroke();
   for (let r = 0; r < 16; r++) {
     const a = (r * Math.PI) / 8;
     chCtx.beginPath();
-    chCtx.moveTo(Math.cos(a) * 32, Math.sin(a) * 32);
-    chCtx.lineTo(Math.cos(a) * 48, Math.sin(a) * 48);
+    chCtx.moveTo(Math.cos(a) * 30, Math.sin(a) * 30);
+    chCtx.lineTo(Math.cos(a) * 44, Math.sin(a) * 44);
     chCtx.stroke();
   }
   chCtx.restore();
-  // Rhumb line plotted across chart
-  chCtx.strokeStyle = '#b91c1c';
+  // Plotted Split -> Hvar passage course
+  chCtx.strokeStyle = '#9f1239';
   chCtx.lineWidth = 2;
   chCtx.setLineDash([7, 5]);
   chCtx.beginPath();
-  chCtx.moveTo(115, 245);
-  chCtx.lineTo(435, 95);
+  chCtx.moveTo(126, 128);
+  chCtx.lineTo(245, 295);
+  chCtx.lineTo(415, 315);
   chCtx.stroke();
   chCtx.setLineDash([]);
-  chCtx.fillStyle = '#334155';
-  chCtx.font = 'bold 12px serif';
-  chCtx.fillText('NORTH ATLANTIC · CANARY APPROACH', 155, 34);
+  chCtx.fillStyle = '#1e293b';
+  chCtx.font = 'bold 11px serif';
+  chCtx.fillText('JADRANSKO MORE · SPLIT – HVAR – ZADAR', 160, 32);
+  chCtx.font = '9px monospace';
+  chCtx.fillStyle = '#475569';
+  chCtx.fillText('38m   44m   62m   29m', 210, 198);
   const nauticalChartTex = new THREE.CanvasTexture(chCanvas);
   nauticalChartTex.colorSpace = THREE.SRGBColorSpace;
   nauticalChartTex.anisotropy = maxAnisotropy;
@@ -480,7 +591,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const wakeRadial = new THREE.CanvasTexture(wakeCanvas);
   wakeRadial.colorSpace = THREE.SRGBColorSpace;
 
-  // 6b. Coastal harbor ashlar masonry + bump map (quays, piers, breakwaters, old-town stone walls)
+  // 6b. Coastal Dalmatian Brač/Istrian ashlar masonry + bump map (quays, piers, old-town stone walls)
   const stoneCanvas = document.createElement('canvas');
   stoneCanvas.width = 512;
   stoneCanvas.height = 512;
@@ -489,36 +600,36 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   stBumpCanvas.width = 512;
   stBumpCanvas.height = 512;
   const stbCtx = stBumpCanvas.getContext('2d')!;
-  stCtx.fillStyle = '#a89f8e';
+  stCtx.fillStyle = '#8a8274';
   stCtx.fillRect(0, 0, 512, 512);
-  stbCtx.fillStyle = '#5a5a5a';
+  stbCtx.fillStyle = '#484848';
   stbCtx.fillRect(0, 0, 512, 512);
   const stoneRng = mulberry32(7711);
-  const rows = 8;
+  const rows = 10;
   const rowH = 512 / rows;
   for (let r = 0; r < rows; r++) {
-    const cols = 6;
+    const cols = 7;
     const colW = 512 / cols;
-    const stagger = (r % 2) * (colW * 0.5);
+    const stagger = (r % 2) * (colW * 0.45);
     for (let c = -1; c <= cols; c++) {
       const bx = c * colW + stagger;
       const by = r * rowH;
-      const v = Math.round((stoneRng() - 0.5) * 26);
-      stCtx.fillStyle = `rgb(${210 + v}, ${201 + v}, ${184 + v})`;
-      stCtx.fillRect(bx + 3, by + 3, colW - 6, rowH - 6);
-      // Subtle limestone weathering speckles
-      for (let sp = 0; sp < 10; sp++) {
-        stCtx.fillStyle = stoneRng() > 0.5 ? 'rgba(255,252,244,0.16)' : 'rgba(95,86,74,0.14)';
+      const v = Math.round((stoneRng() - 0.5) * 24);
+      stCtx.fillStyle = `rgb(${206 + v}, ${198 + v}, ${182 + v})`;
+      stCtx.fillRect(bx + 2, by + 2, colW - 4, rowH - 4);
+      // Natural porous limestone speckles & salt patina
+      for (let sp = 0; sp < 16; sp++) {
+        stCtx.fillStyle = stoneRng() > 0.45 ? 'rgba(248,244,235,0.18)' : 'rgba(84,78,68,0.16)';
         stCtx.fillRect(
-          bx + 5 + stoneRng() * (colW - 14),
-          by + 5 + stoneRng() * (rowH - 14),
-          4 + stoneRng() * 8,
-          2 + stoneRng() * 5,
+          bx + 4 + stoneRng() * (colW - 10),
+          by + 4 + stoneRng() * (rowH - 10),
+          2 + stoneRng() * 6,
+          1.5 + stoneRng() * 4,
         );
       }
-      const bv = Math.round(170 + (stoneRng() - 0.5) * 45);
+      const bv = Math.round(165 + (stoneRng() - 0.5) * 48);
       stbCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-      stbCtx.fillRect(bx + 3, by + 3, colW - 6, rowH - 6);
+      stbCtx.fillRect(bx + 2, by + 2, colW - 4, rowH - 4);
     }
   }
   const stoneQuayTex = new THREE.CanvasTexture(stoneCanvas);
@@ -528,54 +639,85 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   stoneQuayTex.anisotropy = maxAnisotropy;
 
   const stoneQuayBump = new THREE.CanvasTexture(stBumpCanvas);
+  stoneQuayBump.colorSpace = THREE.NoColorSpace;
   stoneQuayBump.wrapS = stoneQuayBump.wrapT = THREE.RepeatWrapping;
   stoneQuayBump.repeat.set(3, 2);
   stoneQuayBump.anisotropy = maxAnisotropy;
 
-  // 6c. Mediterranean / coastal terracotta clay roof tiles
+  // 6c. Sun-weathered Dalmatian terracotta barrel tiles (kupa kanalica)
   const roofCanvas = document.createElement('canvas');
   roofCanvas.width = 256;
   roofCanvas.height = 256;
   const rfCtx = roofCanvas.getContext('2d')!;
-  rfCtx.fillStyle = '#b45a3d';
+  rfCtx.fillStyle = '#9c4e35';
   rfCtx.fillRect(0, 0, 256, 256);
   const roofRng = mulberry32(3191);
   for (let ty = 0; ty < 16; ty++) {
-    for (let tx = 0; tx < 16; tx++) {
-      const shade = Math.round((roofRng() - 0.5) * 30);
-      rfCtx.fillStyle = `rgb(${182 + shade}, ${92 + Math.round(shade * 0.65)}, ${62 + Math.round(shade * 0.5)})`;
-      rfCtx.fillRect(tx * 16 + 1, ty * 16 + 1, 14, 14);
-      rfCtx.fillStyle = 'rgba(42, 16, 8, 0.25)';
-      rfCtx.fillRect(tx * 16, ty * 16, 16, 2);
+    for (let tx = 0; tx < 20; tx++) {
+      const shade = Math.round((roofRng() - 0.5) * 34);
+      const ochre = roofRng() > 0.72 ? 18 : 0;
+      rfCtx.fillStyle = `rgb(${164 + shade + ochre}, ${86 + Math.round(shade * 0.6) + ochre}, ${58 + Math.round(shade * 0.45)})`;
+      rfCtx.fillRect(tx * 12.8 + 1, ty * 16 + 1, 10.8, 14.5);
+      // Concave barrel trough shadow & horizontal lip shadow
+      rfCtx.fillStyle = 'rgba(42, 16, 8, 0.28)';
+      rfCtx.fillRect(tx * 12.8, ty * 16, 2, 16);
+      rfCtx.fillStyle = 'rgba(28, 10, 5, 0.24)';
+      rfCtx.fillRect(tx * 12.8, ty * 16 + 14.5, 12.8, 1.5);
     }
   }
   const terracottaRoofTex = new THREE.CanvasTexture(roofCanvas);
   terracottaRoofTex.colorSpace = THREE.SRGBColorSpace;
   terracottaRoofTex.wrapS = terracottaRoofTex.wrapT = THREE.RepeatWrapping;
-  terracottaRoofTex.repeat.set(2, 2);
+  terracottaRoofTex.repeat.set(3, 2);
   terracottaRoofTex.anisotropy = maxAnisotropy;
 
-  // 6d. Neutral-bright rock/limestone/earth detail overlay map (multiplied against terrain vertex colors)
+  // 6d. Karst limestone & coastal earth detail albedo + linear bump map
   const terCanvas = document.createElement('canvas');
-  terCanvas.width = 256;
-  terCanvas.height = 256;
+  terCanvas.width = 512;
+  terCanvas.height = 512;
   const trCtx = terCanvas.getContext('2d')!;
-  trCtx.fillStyle = '#eae6dc';
-  trCtx.fillRect(0, 0, 256, 256);
+  const terBumpCanvas = document.createElement('canvas');
+  terBumpCanvas.width = 512;
+  terBumpCanvas.height = 512;
+  const trbCtx = terBumpCanvas.getContext('2d')!;
+  trCtx.fillStyle = '#e4dfd2';
+  trCtx.fillRect(0, 0, 512, 512);
+  trbCtx.fillStyle = '#808080';
+  trbCtx.fillRect(0, 0, 512, 512);
   const terRng = mulberry32(5507);
-  for (let i = 0; i < 650; i++) {
-    const x = terRng() * 256;
-    const y = terRng() * 256;
-    const w = 3 + terRng() * 14;
-    const h = 2 + terRng() * 9;
-    trCtx.fillStyle = terRng() > 0.45 ? 'rgba(255,255,255,0.14)' : 'rgba(130,122,108,0.16)';
-    trCtx.fillRect(x, y, w, h);
+  for (let i = 0; i < 1800; i++) {
+    const x = terRng() * 512;
+    const y = terRng() * 512;
+    const rx = 2 + terRng() * 9;
+    const ry = 1.5 + terRng() * 6;
+    const tone = terRng();
+    trCtx.fillStyle =
+      tone > 0.52
+        ? 'rgba(255,252,244,0.16)'
+        : tone > 0.22
+          ? 'rgba(116,108,95,0.18)'
+          : 'rgba(72,66,56,0.22)';
+    trCtx.beginPath();
+    trCtx.ellipse(x, y, rx, ry, terRng() * Math.PI, 0, Math.PI * 2);
+    trCtx.fill();
+
+    const bv = tone > 0.5 ? 175 : 75;
+    trbCtx.fillStyle = `rgba(${bv},${bv},${bv},0.28)`;
+    trbCtx.beginPath();
+    trbCtx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    trbCtx.fill();
   }
   const coastTerrainTex = new THREE.CanvasTexture(terCanvas);
   coastTerrainTex.colorSpace = THREE.SRGBColorSpace;
   coastTerrainTex.wrapS = coastTerrainTex.wrapT = THREE.RepeatWrapping;
-  coastTerrainTex.repeat.set(16, 16);
+  coastTerrainTex.repeat.set(18, 18);
   coastTerrainTex.anisotropy = maxAnisotropy;
+
+  const coastTerrainBump = new THREE.CanvasTexture(terBumpCanvas);
+  coastTerrainBump.colorSpace = THREE.NoColorSpace;
+  coastTerrainBump.wrapS = coastTerrainBump.wrapT = THREE.RepeatWrapping;
+  coastTerrainBump.repeat.set(18, 18);
+  coastTerrainBump.anisotropy = maxAnisotropy;
 
   // 7. Live 3D Cabin Instrument Canvases (M4)
   const plotterCanvas = document.createElement('canvas');
@@ -991,6 +1133,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     teakBump,
     teakHollyTex,
     mahoganyColor,
+    mahoganyBump,
+    fabricCushionTex,
+    fabricCushionBump,
     nauticalChartTex,
     sailCloth,
     compassDial,
@@ -1002,6 +1147,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     stoneQuayBump,
     terracottaRoofTex,
     coastTerrainTex,
+    coastTerrainBump,
     chartPlotterTex,
     barometerTex,
     ammeterTex,
@@ -1013,6 +1159,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       teakBump.dispose();
       teakHollyTex.dispose();
       mahoganyColor.dispose();
+      mahoganyBump.dispose();
+      fabricCushionTex.dispose();
+      fabricCushionBump.dispose();
       nauticalChartTex.dispose();
       sailCloth.dispose();
       compassDial.dispose();
@@ -1024,6 +1173,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       stoneQuayBump.dispose();
       terracottaRoofTex.dispose();
       coastTerrainTex.dispose();
+      coastTerrainBump.dispose();
       chartPlotterTex.dispose();
       barometerTex.dispose();
       ammeterTex.dispose();

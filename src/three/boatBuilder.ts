@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BOAT_SPECS, EXTERIOR_MODELS } from '../sim/boats';
-import type { BoatId, CameraViewMode, ExteriorModelId, SimulationState } from '../types/sailing';
+import type { BoatId, CabinStation, CameraViewMode, ExteriorModelId, SimulationState } from '../types/sailing';
 import type { ProceduralTextureSet } from './proceduralTextures';
-import { buildProceduralCabin } from './proceduralCabin';
+import { buildProceduralCabin, type CabinStationPose } from './proceduralCabin';
 
 export type InteractiveAction =
   | 'toggle-nav-lights'
@@ -20,7 +20,10 @@ export type InteractiveAction =
   | 'open-chandlery'
   | 'steer-port-5'
   | 'steer-stbd-5'
-  | 'toggle-staysail';
+  | 'toggle-staysail'
+  | 'walk-cabin-companionway'
+  | 'walk-cabin-salon'
+  | 'walk-cabin-nav';
 
 export interface InteractiveTarget {
   mesh: THREE.Object3D;
@@ -57,6 +60,7 @@ export interface BuiltBoat {
   helmLookLocal: THREE.Vector3;
   cabinEyeLocal: THREE.Vector3;
   cabinLookLocal: THREE.Vector3;
+  cabinStations: Record<CabinStation, CabinStationPose>;
   deckLengthM: number;
   hullLengthM: number;
   hullBeamM: number;
@@ -420,7 +424,23 @@ function filterIndexedTriangles(
 const gltfTemplateCache = new Map<ExteriorModelId, Promise<THREE.Group>>();
 const gltfLoader = new GLTFLoader();
 
-function loadSanitizedGltfTemplate(modelId: ExteriorModelId): Promise<THREE.Group> {
+export function getRawBoatDimensions(modelId: ExteriorModelId): {
+  rawHullLength: number;
+  rawWaterlineY: number;
+  rawCenterZ: number;
+  mastZRaw: number;
+  mastTopYRaw: number;
+  gooseneckYRaw: number;
+  boomLenRaw: number;
+  forestayTackZRaw: number;
+  forestayTackYRaw: number;
+  jibHeadYRaw: number;
+} {
+  const meta = EXTERIOR_MODELS[modelId];
+  return RAW_SPECS[meta.shipFamily];
+}
+
+export function loadSanitizedGltfTemplate(modelId: ExteriorModelId): Promise<THREE.Group> {
   const cached = gltfTemplateCache.get(modelId);
   if (cached) return cached;
 
@@ -1070,6 +1090,7 @@ export function buildSailboatModel(
     cabinRoomGroup,
     cabinEyeLocal,
     cabinLookLocal,
+    cabinStations,
     cabinLight,
     cabinLampMat,
     vhfScreenMat,
@@ -1114,6 +1135,7 @@ export function buildSailboatModel(
     helmLookLocal,
     cabinEyeLocal,
     cabinLookLocal,
+    cabinStations,
     deckLengthM: L,
     hullLengthM: L,
     hullBeamM: B,

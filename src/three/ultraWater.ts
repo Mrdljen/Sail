@@ -1009,11 +1009,17 @@ void main() {
   vec2 depthUv = (routeXZ - uDepthBounds.xy) * uDepthBounds.zw;
   vec4 dSample = texture(uDepthMap, clamp(depthUv, 0.0, 1.0));
   float inMap = step(0.0, depthUv.x) * step(depthUv.x, 1.0) * step(0.0, depthUv.y) * step(depthUv.y, 1.0);
+  float hasDepthMap = step(0.25, dSample.b) * inMap;
+  float shoreProx = clamp((dSample.b - 0.5) * 2.0, 0.0, 1.0) * hasDepthMap;
   float localShoal = mix(
     uShoalMix,
     clamp((1.0 - dSample.r * 1.45) * 0.65 + dSample.g * 0.55, 0.0, 1.0),
-    dSample.b * inMap
+    hasDepthMap
   );
+  float surfWave = 0.5 + 0.5 * sin(shoreProx * 26.0 + uTime * 2.4 + vXZ.x * 0.09 + vXZ.y * 0.07);
+  float shoreFoam = smoothstep(0.62, 0.99, shoreProx) * (0.48 + 0.52 * surfWave);
+  float innerLapping = smoothstep(0.84, 1.0, shoreProx) * 0.85;
+  foam = max(foam, clamp(max(shoreFoam, innerLapping), 0.0, 0.88));
 
   vec3 ambient = uSkyZenith * 0.42 + uSkyHorizon * 0.58;
   vec3 sun = uSunColor * (0.35 + 0.95 * sunElev) * (1.0 - uSquallMix * 0.58);

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type {
   AutopilotMode,
+  CabinStation,
   CameraViewMode,
   ExteriorModelId,
   ReefLevel,
@@ -37,6 +38,7 @@ export type DockTab = 'helm' | 'weather' | 'cabin' | 'anchor';
 interface SailingHUDProps {
   sim: SimulationState;
   cameraMode: CameraViewMode;
+  cabinStation: CabinStation;
   muted: boolean;
   dockCollapsed: boolean;
   touchPadEnabled: boolean;
@@ -50,6 +52,7 @@ interface SailingHUDProps {
   onToggleDock: () => void;
   onToggleTouchPad: () => void;
   onSetCameraMode: (mode: CameraViewMode) => void;
+  onSelectCabinStation: (station: CabinStation) => void;
   onToggleMute: () => void;
   onPause: () => void;
   onOpenWorldChart: () => void;
@@ -75,6 +78,7 @@ interface SailingHUDProps {
 export function SailingHUD({
   sim,
   cameraMode,
+  cabinStation,
   muted,
   dockCollapsed,
   touchPadEnabled,
@@ -88,6 +92,7 @@ export function SailingHUD({
   onToggleDock,
   onToggleTouchPad,
   onSetCameraMode,
+  onSelectCabinStation,
   onToggleMute,
   onPause,
   onOpenWorldChart,
@@ -425,7 +430,38 @@ export function SailingHUD({
         </div>
       </div>
 
-        <div className="pointer-events-none flex justify-end w-full">
+        <div className="pointer-events-none flex flex-col items-end gap-1.5 w-full">
+          {cameraMode === 'first-person-cabin' && (
+            <div
+              className="pointer-events-auto flex items-center gap-1 bg-slate-950/92 border border-slate-700/75 rounded-lg p-1 shadow-xl"
+              role="group"
+              aria-label="Cabin Walk Stations"
+            >
+              <span className="text-[10px] uppercase tracking-wider text-slate-400 px-1.5">
+                Walk Cabin
+              </span>
+              {(
+                [
+                  { id: 'companionway', label: 'Companionway' },
+                  { id: 'salon', label: 'Salon' },
+                  { id: 'nav-station', label: 'Nav Station' },
+                ] as Array<{ id: CabinStation; label: string }>
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => onSelectCabinStation(st.id)}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    cabinStation === st.id
+                      ? 'bg-sky-500 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          )}
           <SailingInstrumentPanel
             data={instrumentData}
             collapsed={instrumentsCollapsed}

@@ -33,6 +33,7 @@ import { SailingSceneController } from './three/oceanScene';
 import type {
   AutopilotMode,
   BoatId,
+  CabinStation,
   CameraViewMode,
   ExteriorModelId,
   GameScreenState,
@@ -58,7 +59,7 @@ function loadInitialOceanPref(): OceanQualityPreference {
   } catch {
     // Ignore storage errors
   }
-  return 'auto';
+  return 'ultra';
 }
 
 function findHubBySlug(slug: string): WorldHub | undefined {
@@ -157,6 +158,7 @@ export default function App() {
     autostart ? 'playing' : 'title',
   );
   const [cameraMode, setCameraMode] = useState<CameraViewMode>('third-person');
+  const [cabinStation, setCabinStation] = useState<CabinStation>('companionway');
   const [sim, setSim] = useState<SimulationState>(() => loadInitialState());
   const [muted, setMuted] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -176,9 +178,9 @@ export default function App() {
   const [oceanStats, setOceanStats] = useState<OceanFrameStats>({
     avgFrameMs: 16.7,
     fps: 60,
-    activeTier: 'standard',
-    preference: 'auto',
-    benchmarkComplete: false,
+    activeTier: 'ultra',
+    preference: 'ultra',
+    benchmarkComplete: true,
     benchmarkSampleCount: 0,
     webgl2UltraSupported: true,
   });
@@ -208,7 +210,16 @@ export default function App() {
 
   useEffect(() => {
     cameraModeRef.current = cameraMode;
+    if (cameraMode !== 'first-person-cabin') {
+      setCabinStation('companionway');
+    }
   }, [cameraMode]);
+
+  const handleSelectCabinStation = useCallback((station: CabinStation) => {
+    audioRef.current?.playSwitchClick();
+    setCabinStation(station);
+    sceneControllerRef.current?.setCabinStation(station);
+  }, []);
 
   const commitSim = useCallback((next: SimulationState, syncReact = true) => {
     simRef.current = next;
@@ -386,9 +397,18 @@ export default function App() {
         case 'open-chandlery':
           setChandleryOpen(true);
           break;
+        case 'walk-cabin-companionway':
+          handleSelectCabinStation('companionway');
+          break;
+        case 'walk-cabin-salon':
+          handleSelectCabinStation('salon');
+          break;
+        case 'walk-cabin-nav':
+          handleSelectCabinStation('nav-station');
+          break;
       }
     },
-    [commitSim, handleCycleReef, handleSetAutopilot, handleToggleAnchor, handleToggleElectrical],
+    [commitSim, handleCycleReef, handleSelectCabinStation, handleSetAutopilot, handleToggleAnchor, handleToggleElectrical],
   );
 
   const handleInteract3DRef = useRef(handleInteract3D);
@@ -612,6 +632,7 @@ export default function App() {
         <SailingHUD
           sim={sim}
           cameraMode={cameraMode}
+          cabinStation={cabinStation}
           muted={muted}
           dockCollapsed={dockCollapsed}
           touchPadEnabled={touchPadEnabled}
@@ -639,6 +660,7 @@ export default function App() {
           onToggleDock={() => setDockCollapsed((v) => !v)}
           onToggleTouchPad={() => setTouchPadEnabled((v) => !v)}
           onSetCameraMode={(m) => setCameraMode(m)}
+          onSelectCabinStation={handleSelectCabinStation}
           onToggleMute={() => {
             const next = !muted;
             setMuted(next);
@@ -741,7 +763,9 @@ export default function App() {
         onResume={() => setScreenState('playing')}
         onRestart={() => {
           physAccumRef.current = 0;
-          const fresh = createInitialSimulationState(sim.boatId);
+          const fromH = HANDCRAFTED_HUBS.find((h) => h.id === sim.passage.fromHubId);
+          const toH = HANDCRAFTED_HUBS.find((h) => h.id === sim.passage.toHubId);
+          const fresh = createInitialSimulationState(sim.boatId, fromH, toH);
           commitSim({
             ...fresh,
             simRealism: sim.simRealism,

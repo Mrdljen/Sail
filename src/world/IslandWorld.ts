@@ -194,9 +194,8 @@ export function createIslandGroup(
       : layout.roofColor;
     const stoneMaterial = new THREE.MeshStandardMaterial({
       color: stoneTint,
-      map: textures?.stoneQuayTex ?? null,
-      bumpMap: textures?.stoneQuayBump ?? null,
-      bumpScale: 0.06,
+      ...(textures?.stoneQuayTex ? { map: textures.stoneQuayTex } : {}),
+      ...(textures?.stoneQuayBump ? { bumpMap: textures.stoneQuayBump, bumpScale: 0.06 } : {}),
       roughness: 0.88,
     });
     const wallMaterial = new THREE.MeshStandardMaterial({ color: layout.wallColor, roughness: 0.83 });

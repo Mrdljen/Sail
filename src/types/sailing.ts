@@ -2,6 +2,7 @@ export type BoatId = 'elan-19' | 'folkboat-25' | 'contessa-32' | 'rustler-36' | 
 export type ExteriorModelId = 'j80-hq' | 'j80-lite' | 'sergei-hq' | 'sergei-lite';
 
 export type CameraViewMode = 'third-person' | 'first-person-helm' | 'first-person-cabin';
+export type CabinStation = 'companionway' | 'salon' | 'nav-station';
 
 export type GameScreenState = 'title' | 'playing' | 'paused' | 'gameover';
 

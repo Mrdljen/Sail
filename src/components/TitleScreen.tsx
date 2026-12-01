@@ -50,9 +50,10 @@ export function TitleScreen({
         </div>
 
         <p className="text-sm text-slate-300 leading-relaxed mb-4">
-          Sail the 100 NM Canary Islands passage or chart the 28-hub Trade-Wind route around the
-          Three Great Capes. Trim canvas through squalls, manage cabin power and fridge stores,
-          swing on tidal anchors, and refit at dockside chandleries.
+          Sail the Croatian Adriatic archipelago (Split, Hvar, Korčula, Dubrovnik, Zadar &amp; Kornati)
+          or chart the 28-hub Trade-Wind route around the Three Great Capes. Trim canvas through
+          bora and squalls, walk the cruising cabin, manage water, food and spares, swing on anchors,
+          and refit at dockside chandleries.
         </p>
 
         {/* Starting Vessel Selector (5 Vessel Classes) */}
@@ -121,7 +122,7 @@ export function TitleScreen({
             onClick={onStart}
             className="min-h-[44px] px-6 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Start 100 NM Passage
+            Start Adriatic Passage
           </button>
           <button
             type="button"

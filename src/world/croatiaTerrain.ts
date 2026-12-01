@@ -3,9 +3,20 @@ import {
   CROATIA_COAST_DATA,
   createCroatiaRouteFrame,
   croatiaPointToScene,
+  croatiaRoutePositionToGeo,
   findNearestCroatiaCoastPoint,
   isKornatiBarrenZone,
 } from './croatiaCoast.js';
+import {
+  getDalmatiaBeaches,
+  getDalmatiaBuildings,
+  getDalmatiaLighthouses,
+  getDalmatiaPiers,
+  sampleDalmatiaElevationM,
+  sampleDalmatiaLandCover,
+  sampleDalmatiaTreeFraction,
+  type WorldCoverClass,
+} from './dalmatiaPack';
 import { PASSAGE_NM_TO_WORLD_M } from './navigationTerrain';
 
 export interface CroatiaPortAnchor {
@@ -23,6 +34,39 @@ export interface CroatiaShorePolygon {
   rings: Array<Array<{ x: number; z: number }>>;
 }
 
+export interface CroatiaSceneBuilding {
+  x: number;
+  y: number;
+  z: number;
+  widthM: number;
+  depthM: number;
+  yawRad: number;
+  levels: number;
+}
+
+export interface CroatiaScenePier {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  widthM: number;
+  kind: number;
+}
+
+export interface CroatiaSceneBeach {
+  x: number;
+  z: number;
+  lengthM: number;
+  yawRad: number;
+}
+
+export interface CroatiaSceneLighthouse {
+  x: number;
+  y: number;
+  z: number;
+  heightM: number;
+}
+
 export interface CroatiaTerrainData {
   positions: Float32Array;
   colors: Float32Array;
@@ -34,6 +78,10 @@ export interface CroatiaTerrainData {
   /** Stride 6: [x1, y1, z1, x2, y2, z2] Dalmatian suhozidi dry-stone wall segments */
   walls: Float32Array;
   ports: CroatiaPortAnchor[];
+  buildings: CroatiaSceneBuilding[];
+  piers: CroatiaScenePier[];
+  beaches: CroatiaSceneBeach[];
+  lighthouses: CroatiaSceneLighthouse[];
   triangleCount: number;
   peakHeightM: number;
 }
@@ -72,6 +120,14 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 function toLinear(channel: number): number {
   const c = channel / 255;
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function lerpRgb(
+  a: [number, number, number],
+  b: [number, number, number],
+  t: number,
+): [number, number, number] {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
 function ringContainsXZ(ring: Array<[number, number]>, x: number, z: number): boolean {
@@ -131,105 +187,103 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Dalmatian stone & flora palette:
- * - Pale horizontally bedded limestone (#e6dfd0 -> #b8b2a6)
- * - Subtle warm terra-rossa soil pockets on gentle terraces (#a86446)
- * - Olive-pine Mediterranean maquis (#455b3e -> #5d6e4a)
- * - Barren Kornati islands stay pale sun-bleached limestone + dry coastal grass (#c9bea4)
+ * Real-data driven Adriatic waterline & coastal biome coloring:
+ * - 0..0.45 m: Dark wet tidal limestone & damp pebbles (#615a52)
+ * - 0.45..2.8 m: Bleached pale karst splash band (#ece5d3)
+ * - > 2.8 m: ESA WorldCover 10m v200 driven limestone / Aleppo forest / maquis / olive terraces / urban stone
  */
 function colorForAdriaticRelief(
   heightM: number,
   slope: number,
   x: number,
   z: number,
+  landCover: WorldCoverClass,
+  vegFrac: number,
   isBarrenKornati: boolean,
   noise: ImprovedNoise,
 ): [number, number, number] {
-  // Horizontal limestone geological bedding variation (12m macro beds so strata read cleanly at channel scale)
-  const strata =
-    0.5 +
-    0.5 *
-      Math.sin(
-        heightM * 0.52 +
-          noise.noise(x * 0.006, z * 0.006, 2.1) * 2.4,
-      );
+  const nBroad = 0.5 + 0.5 * noise.noise(x * 0.0055 + 3.1, heightM * 0.025, z * 0.0055 - 1.7);
+  const nKarst = 0.5 + 0.5 * noise.noise(x * 0.019 - 6.4, heightM * 0.055 + 1.2, z * 0.019 + 4.3);
+  const strata = clamp(nBroad * 0.58 + nKarst * 0.42, 0, 1);
   const paleLime: [number, number, number] = [
-    toLinear(234) * (0.86 + 0.14 * strata),
-    toLinear(227) * (0.86 + 0.14 * strata),
-    toLinear(210) * (0.86 + 0.14 * strata),
+    toLinear(178) * (0.90 + 0.10 * strata),
+    toLinear(171) * (0.90 + 0.10 * strata),
+    toLinear(154) * (0.90 + 0.10 * strata),
   ];
-  const weatheredLime: [number, number, number] = [
-    toLinear(166),
-    toLinear(159),
-    toLinear(146),
-  ];
-  const rockMix = smoothstep(0.14, 0.86, strata * 0.68 + slope * 0.48);
-  const limestone: [number, number, number] = [
-    paleLime[0] + (weatheredLime[0] - paleLime[0]) * rockMix,
-    paleLime[1] + (weatheredLime[1] - paleLime[1]) * rockMix,
-    paleLime[2] + (weatheredLime[2] - paleLime[2]) * rockMix,
-  ];
+  const weatheredLime: [number, number, number] = [toLinear(122), toLinear(117), toLinear(106)];
+  const rockMix = smoothstep(0.16, 0.84, strata * 0.56 + slope * 0.58);
+  const limestone = lerpRgb(paleLime, weatheredLime, rockMix);
 
-  // Bright coastal limestone splash-zone shelf
-  if (heightM < 3.2 && slope < 0.58) {
-    const waveWash = smoothstep(0.0, 3.2, heightM);
-    const brightShelf: [number, number, number] = [toLinear(238), toLinear(232), toLinear(216)];
-    return [
-      brightShelf[0] + (limestone[0] - brightShelf[0]) * waveWash * 0.55,
-      brightShelf[1] + (limestone[1] - brightShelf[1]) * waveWash * 0.55,
-      brightShelf[2] + (limestone[2] - brightShelf[2]) * waveWash * 0.55,
-    ];
+  // 1. Dark wet tidal waterline strip right at sea level (0 .. 0.46 m)
+  const wetBand: [number, number, number] = [toLinear(62), toLinear(58), toLinear(51)];
+  const splashShelf: [number, number, number] = [toLinear(182), toLinear(175), toLinear(156)];
+  if (heightM <= 0.46) {
+    return lerpRgb(wetBand, splashShelf, smoothstep(0.05, 0.46, heightM));
+  }
+  // 2. Bleached pale limestone splash-zone band (0.46 .. 1.65 m)
+  if (heightM < 1.65 && slope < 0.60) {
+    const wash = smoothstep(0.46, 1.65, heightM);
+    return lerpRgb(splashShelf, limestone, wash * 0.72);
   }
 
-  // Barren outer karst (Kornati): pale limestone ridges with sparse sun-baked dry grass
-  if (isBarrenKornati) {
+  // 3. Kornati or ESA WorldCover bare karst stays sun-bleached limestone + dry Mediterranean grass seams
+  if (isBarrenKornati || landCover === 60) {
     const dryGrassAmt =
       (1 - smoothstep(0.24, 0.55, slope)) *
-      smoothstep(2.5, 16, heightM) *
-      (1 - smoothstep(32, 72, heightM)) *
-      0.42;
-    const dryGrass: [number, number, number] = [toLinear(192), toLinear(181), toLinear(145)];
-    return [
-      limestone[0] + (dryGrass[0] - limestone[0]) * dryGrassAmt,
-      limestone[1] + (dryGrass[1] - limestone[1]) * dryGrassAmt,
-      limestone[2] + (dryGrass[2] - limestone[2]) * dryGrassAmt,
-    ];
+      smoothstep(2.0, 14, heightM) *
+      (1 - smoothstep(32, 74, heightM)) *
+      (0.24 + 0.22 * nKarst);
+    const dryGrass: [number, number, number] = [toLinear(142), toLinear(134), toLinear(98)];
+    return lerpRgb(limestone, dryGrass, dryGrassAmt);
   }
 
-  // Terra rossa pocket noise on low-slope valleys
+  // 4. Built-up Old Towns (WorldCover 50): warm Dalmatian limestone pavement
+  if (landCover === 50) {
+    const townStone: [number, number, number] = [toLinear(162), toLinear(152), toLinear(136)];
+    const cliffBlend = smoothstep(0.38, 0.68, slope);
+    return lerpRgb(townStone, limestone, cliffBlend * 0.82);
+  }
+
+  // Terra rossa pocket noise in gentle coastal hollows
   const terraNoise = 0.5 + 0.5 * noise.noise(x * 0.015 + 4.1, z * 0.015 - 3.3, 5.2);
-  const terraMask = (1 - smoothstep(0.12, 0.34, slope)) * smoothstep(0.62, 0.85, terraNoise) * 0.45;
-  const terraRossa: [number, number, number] = [toLinear(168), toLinear(102), toLinear(72)];
+  const terraBoost = landCover === 40 ? 0.48 : 0.30;
+  const terraMask = (1 - smoothstep(0.14, 0.36, slope)) * smoothstep(0.58, 0.86, terraNoise) * terraBoost;
+  const terraRossa: [number, number, number] = [toLinear(128), toLinear(78), toLinear(54)];
 
-  // Dalmatian pine / maquis cover on medium slopes below limestone summits
-  const maquisCover =
-    (1 - smoothstep(0.28, 0.66, slope)) *
-    smoothstep(2.4, 12, heightM) *
-    (1 - smoothstep(52, 128, heightM)) *
-    0.84;
-  const altMix = smoothstep(5, 85, heightM);
-  const maquis: [number, number, number] = [
-    toLinear(54) + (toLinear(86) - toLinear(54)) * altMix,
-    toLinear(82) + (toLinear(102) - toLinear(82)) * altMix,
-    toLinear(48) + (toLinear(64) - toLinear(48)) * altMix,
-  ];
+  // Vegetation tint calibrated by real ESA WorldCover class + canopy density fraction
+  let baseGreen: [number, number, number];
+  let coverWeight: number;
+  if (landCover === 10) {
+    // Deep Adriatic Aleppo pine woodland
+    baseGreen = [toLinear(26), toLinear(56), toLinear(22)];
+    coverWeight = 0.90 + vegFrac * 0.08;
+  } else if (landCover === 40) {
+    // Silvery-green olive groves & coastal terraces
+    baseGreen = [toLinear(76), toLinear(94), toLinear(52)];
+    coverWeight = 0.78 + vegFrac * 0.16;
+  } else if (landCover === 30) {
+    // Dry coastal meadow / garigue
+    baseGreen = [toLinear(92), toLinear(98), toLinear(56)];
+    coverWeight = 0.66;
+  } else {
+    // Coastal maquis shrubland (20) or coastal fringe
+    baseGreen = [toLinear(44), toLinear(70), toLinear(32)];
+    coverWeight = 0.78 + vegFrac * 0.18;
+  }
 
-  const vegetated: [number, number, number] = [
-    limestone[0] + (maquis[0] - limestone[0]) * maquisCover,
-    limestone[1] + (maquis[1] - limestone[1]) * maquisCover,
-    limestone[2] + (maquis[2] - limestone[2]) * maquisCover,
-  ];
+  const vegMask =
+    (1 - smoothstep(0.34, 0.66, slope)) *
+    smoothstep(1.0, 2.8, heightM) *
+    (1 - smoothstep(82, 175, heightM)) *
+    clamp(coverWeight, 0.54, 0.96);
 
-  return [
-    vegetated[0] + (terraRossa[0] - vegetated[0]) * terraMask,
-    vegetated[1] + (terraRossa[1] - vegetated[1]) * terraMask,
-    vegetated[2] + (terraRossa[2] - vegetated[2]) * terraMask,
-  ];
+  const vegetated = lerpRgb(limestone, baseGreen, vegMask);
+  return lerpRgb(vegetated, terraRossa, terraMask);
 }
 
 /**
- * Generates deterministic 3D Adriatic coastal relief, horizontally banded pale limestone,
- * treeless Kornati karst ridges + dry-stone suhozidi walls, multi-species foliage, and 7 harbor anchors.
+ * Generates deterministic 3D Adriatic coastal relief fused from Copernicus DEM GLO-30,
+ * ESA WorldCover 10m v200 biome masks, and OpenStreetMap buildings/piers/beaches/lighthouses.
  */
 export function buildCroatiaTerrainData(
   fromHub: { lon: number; lat: number },
@@ -321,9 +375,11 @@ export function buildCroatiaTerrainData(
   const wallList: number[] = [];
   let peakHeightM = 0;
 
-  const evalNoiseHeight = (
+  const evalRealHeight = (
     x: number,
     z: number,
+    geoLon: number,
+    geoLat: number,
     edgeDistM: number,
     isIsland: boolean,
     isBarrenKornati: boolean,
@@ -331,44 +387,54 @@ export function buildCroatiaTerrainData(
     if (edgeDistM <= 0) {
       return Math.max(-24, edgeDistM * 0.85 - 0.45);
     }
+
+    const realDemM = sampleDalmatiaElevationM(geoLon, geoLat);
+    // Visually compress high coastal Dinaric ridges so channel-scale peaks read naturally in [40..205 m]
+    const demScaled = realDemM !== null ? 195 * Math.tanh(Math.max(0, realDemM) / 350) : null;
+
+    // Multi-scale karst ridge + limestone crag detail (eliminates smooth domes & periodic stripes)
+    const warpX = x + noise.noise(x * 0.0028, z * 0.0028, 2.3) * 48;
+    const warpZ = z + noise.noise(x * 0.0028 + 11.7, z * 0.0028 - 8.4, 4.1) * 48;
+    const ridge1 = Math.pow(1 - Math.abs(noise.noise(warpX * 0.0045, warpZ * 0.0045, 3.2)), 2);
+    const ridge2 = Math.pow(1 - Math.abs(noise.noise(warpX * 0.013 + 7.1, warpZ * 0.013 - 2.9, 7.6)), 2);
+    const karstSpine = (ridge1 * 0.65 + ridge2 * 0.35) * smoothstep(2.5, 34, edgeDistM);
+
+    const microKarst =
+      ((0.5 + 0.5 * noise.noise(x * 0.024 + 2.9, z * 0.024 - 5.4, 6.1)) * 0.5 + ridge2 * 0.5) *
+      smoothstep(1.5, 24, edgeDistM) *
+      (isBarrenKornati ? 7.5 : 11.5);
+
     if (isBarrenKornati) {
-      // Kornati: elongated NW-SE parallel limestone ridges & steep seaward crown drop-offs
       const u = x * 0.82 - z * 0.57;
       const v = x * 0.57 + z * 0.82;
-      const inlandNorm = smoothstep(0, 48, edgeDistM);
-      const coastalCrown = smoothstep(0, 16, edgeDistM);
-      const parallelFold = 0.5 + 0.5 * Math.sin(v * 0.065 + noise.noise(u * 0.005, v * 0.005, 1.8) * 1.4);
-      const crest = 1 - Math.abs(noise.noise(u * 0.009 + 3.1, v * 0.018 - 4.4, 2.9));
-      const h =
-        2.0 +
-        54 *
-          Math.pow(inlandNorm, 0.72) *
-          (0.45 + 0.35 * parallelFold + 0.28 * crest);
-      return -0.4 + (h + 0.4) * coastalCrown;
+      const inlandNorm = smoothstep(0, 44, edgeDistM);
+      const coastalCrown = smoothstep(0, 8.5, edgeDistM);
+      // Natural NW-SE Dinaric geological ridge warp (aperiodic ridged noise instead of sine stripes)
+      const foldRidge = Math.pow(1 - Math.abs(noise.noise(u * 0.0032, v * 0.014, 1.8)), 1.6);
+      const synth = 2.2 + 52 * Math.pow(inlandNorm, 0.76) * (0.48 + 0.46 * foldRidge);
+      const target = demScaled !== null ? demScaled * 0.72 + synth * 0.28 + microKarst : synth + karstSpine * 8;
+      return -0.4 + (Math.max(1.2, target) + 0.4) * coastalCrown;
     }
 
-    const maxRiseM = isIsland ? 94 : 185;
-    const inlandNorm = smoothstep(0, isIsland ? 115 : 230, edgeDistM);
-    const coastalRamp = smoothstep(0, 38, edgeDistM);
-    const broad = 0.5 + 0.5 * noise.noise(x * 0.0042 + 11.4, z * 0.0042 - 7.1, 1.3);
-    const ridge = 1 - Math.abs(noise.noise(x * 0.011 - 4.2, z * 0.011 + 8.6, 3.7));
-    const terrace = 0.5 + 0.5 * Math.sin(edgeDistM * 0.12 + broad * 3.0);
-    const detail = 0.5 + 0.5 * noise.noise(x * 0.026 + 2.9, z * 0.026 - 5.4, 6.1);
-    const hill =
-      1.4 +
-      maxRiseM *
-        Math.pow(inlandNorm, 0.8) *
-        (0.40 + 0.36 * broad + 0.26 * ridge * ridge + 0.07 * terrace + 0.09 * detail);
-    return -0.45 + (hill + 0.45) * coastalRamp;
+    const maxRiseM = isIsland ? 96 : 182;
+    const inlandNorm = smoothstep(0, isIsland ? 95 : 195, edgeDistM);
+    const coastalRamp = smoothstep(0, 8.5, edgeDistM);
+    const broad = 0.5 + 0.5 * noise.noise(warpX * 0.0038 + 11.4, warpZ * 0.0038 - 7.1, 1.3);
+    const fallbackHill =
+      1.6 + maxRiseM * Math.pow(inlandNorm, 0.80) * (0.42 + 0.34 * broad + 0.28 * karstSpine);
+    const target =
+      demScaled !== null && demScaled > 0.5
+        ? Math.max(1.1, demScaled * smoothstep(0, 12, edgeDistM) + microKarst * 0.72 + karstSpine * 10)
+        : fallbackHill + microKarst;
+    return -0.45 + (Math.min(205, target) + 0.45) * coastalRamp;
   };
 
-  const maxTrees = isSoftwareGl ? 140 : 340;
-  const maxRocks = isSoftwareGl ? 90 : 190;
-  const maxWalls = isSoftwareGl ? 40 : 95;
+  const maxTrees = isSoftwareGl ? 140 : 4800;
+  const maxRocks = isSoftwareGl ? 90 : 950;
+  const maxWalls = isSoftwareGl ? 40 : 220;
   const maxTriangles = isSoftwareGl ? 13800 : 31800;
   const tileSizeM = 1100;
 
-  // Prioritize polygons nearest the sailing corridor [0..routeLenM] so route islands & harbors are never starved by far mainland
   const prioritizedPolys = coastalPolys
     .filter(
       (poly) =>
@@ -386,6 +452,25 @@ export function buildCroatiaTerrainData(
         (b.maxX < 0 ? -b.maxX : b.minX > routeLenM ? b.minX - routeLenM : 0) * 0.4;
       return distA - distB;
     });
+
+  // Helper to match terrain mesh elevation at any route-local (x, z) for props/buildings placement
+  const sampleRouteTerrainY = (x: number, z: number): number => {
+    const geo = croatiaRoutePositionToGeo(frame, x / sceneMetersPerNm, -z / sceneMetersPerNm);
+    let bestEdge = -Infinity;
+    let isBarren = false;
+    let isIsl = true;
+    for (const poly of coastalPolys) {
+      if (x < poly.minX - 2 || x > poly.maxX + 2 || z < poly.minZ - 2 || z > poly.maxZ + 2) continue;
+      const sd = signedDistanceToPolygonM(poly, x, z);
+      if (sd > bestEdge) {
+        bestEdge = sd;
+        isBarren = poly.isBarrenKornati;
+        isIsl = Math.max(poly.maxX - poly.minX, poly.maxZ - poly.minZ) < 1400;
+      }
+    }
+    if (bestEdge <= 0) return 0.9;
+    return evalRealHeight(x, z, geo.lon, geo.lat, bestEdge, isIsl, isBarren);
+  };
 
   for (const poly of prioritizedPolys) {
     if (idxList.length / 3 >= maxTriangles) break;
@@ -453,15 +538,30 @@ export function buildCroatiaTerrainData(
         const gridH = nz + 1;
         const edgeField = new Float32Array(gridW * gridH);
         const heightField = new Float32Array(gridW * gridH);
+        const lcField = new Uint8Array(gridW * gridH);
+        const vegField = new Float32Array(gridW * gridH);
 
         for (let iz = 0; iz <= nz; iz += 1) {
           const gz = z0 + iz * stepZ;
+          const zNm = -gz / sceneMetersPerNm;
           for (let ix = 0; ix <= nx; ix += 1) {
             const gx = x0 + ix * stepX;
+            const xNm = gx / sceneMetersPerNm;
             const idx = iz * gridW + ix;
             const d = signedDistanceToPolygonM(poly, gx, gz);
             edgeField[idx] = d;
-            const h = evalNoiseHeight(gx, gz, d, isIsland, poly.isBarrenKornati);
+            const geo = croatiaRoutePositionToGeo(frame, xNm, zNm);
+            lcField[idx] = sampleDalmatiaLandCover(geo.lon, geo.lat);
+            vegField[idx] = sampleDalmatiaTreeFraction(geo.lon, geo.lat);
+            const h = evalRealHeight(
+              gx,
+              gz,
+              geo.lon,
+              geo.lat,
+              d,
+              isIsland,
+              poly.isBarrenKornati,
+            );
             heightField[idx] = h;
             if (h > peakHeightM) peakHeightM = h;
           }
@@ -483,7 +583,16 @@ export function buildCroatiaTerrainData(
           const dz = (hU - hD) / Math.max(2, stepZ * 2);
           const slope = Math.hypot(dx, dz);
 
-          const [r, g, b] = colorForAdriaticRelief(h, slope, gx, gz, poly.isBarrenKornati, noise);
+          const [r, g, b] = colorForAdriaticRelief(
+            h,
+            slope,
+            gx,
+            gz,
+            lcField[gIdx] as WorldCoverClass,
+            vegField[gIdx],
+            poly.isBarrenKornati,
+            noise,
+          );
           const vIdx = posList.length / 3;
           posList.push(gx, h, gz);
           colList.push(r, g, b);
@@ -491,9 +600,9 @@ export function buildCroatiaTerrainData(
           return vIdx;
         };
 
-        const perTileTreeCap = Math.max(5, Math.floor(maxTrees / 12));
-        const perTileRockCap = Math.max(4, Math.floor(maxRocks / 10));
-        const perTileWallCap = Math.max(4, Math.floor(maxWalls / 5));
+        const perTileTreeCap = isSoftwareGl ? Math.max(5, Math.floor(maxTrees / 12)) : 44;
+        const perTileRockCap = isSoftwareGl ? Math.max(4, Math.floor(maxRocks / 10)) : 14;
+        const perTileWallCap = isSoftwareGl ? Math.max(4, Math.floor(maxWalls / 5)) : 12;
         let tileTrees = 0;
         let tileRocks = 0;
         let tileWalls = 0;
@@ -531,14 +640,19 @@ export function buildCroatiaTerrainData(
               edgeField[i01],
               edgeField[i11],
             );
-            if (distRoute < 2600 && cellMaxEdge > 3.5) {
+            if (distRoute < 2600 && cellMaxEdge > 1.5) {
               const cellH = Math.max(
                 heightField[i00],
                 heightField[i10],
                 heightField[i01],
                 heightField[i11],
               );
-              const slope = Math.abs(heightField[i10] - heightField[i00]) / Math.max(1, stepX);
+              const slope = Math.hypot(
+                (heightField[i10] - heightField[i00]) / Math.max(1, stepX),
+                (heightField[i01] - heightField[i00]) / Math.max(1, stepZ),
+              );
+              const lc = lcField[i00] as WorldCoverClass;
+              const veg = vegField[i00];
 
               // Kornati outer islands remain treeless and get suhozid dry-stone wall courses instead
               if (poly.isBarrenKornati) {
@@ -550,7 +664,7 @@ export function buildCroatiaTerrainData(
                   wallList.length / 6 < maxWalls &&
                   rng() < 0.34
                 ) {
-                  const angle = -0.61 + (rng() - 0.5) * 0.35; // parallel NW-SE island walls
+                  const angle = -0.61 + (rng() - 0.5) * 0.35;
                   const halfLen = 9 + rng() * 11;
                   const wx = cx + (rng() - 0.5) * stepX * 0.25;
                   const wz = cz + (rng() - 0.5) * stepZ * 0.25;
@@ -565,40 +679,75 @@ export function buildCroatiaTerrainData(
                   tileWalls += 1;
                 }
               } else if (
-                cellMaxEdge > 6 &&
-                cellH > 2.8 &&
-                cellH < 96 &&
-                slope < 0.48 &&
+                lc !== 60 &&
+                cellMaxEdge > 1.8 &&
+                cellH > 1.1 &&
+                cellH < 105 &&
+                slope < 0.56 &&
                 tileTrees < perTileTreeCap &&
-                treeList.length / 6 < maxTrees &&
-                rng() < 0.22
+                treeList.length / 6 < maxTrees
               ) {
-                const roll = rng();
-                const species =
-                  roll < 0.42 ? 0 : roll < 0.68 ? 1 : roll < 0.88 ? 2 : 3;
-                treeList.push(
-                  cx + (rng() - 0.5) * stepX * 0.6,
-                  cellH * 0.94,
-                  cz + (rng() - 0.5) * stepZ * 0.6,
-                  0.95 + rng() * 0.95,
-                  rng() * Math.PI * 2,
-                  species,
-                );
-                tileTrees += 1;
-              } else if (
-                cellMaxEdge > 5 &&
-                cellMaxEdge < 28 &&
-                cellH > 0.6 &&
-                cellH < 22 &&
+                const spawnChance =
+                  lc === 10
+                    ? 0.68 + veg * 0.22
+                    : lc === 40
+                      ? 0.50
+                      : lc === 20
+                        ? 0.48 + veg * 0.18
+                        : lc === 50
+                          ? 0.18
+                          : 0.28;
+                if (rng() < spawnChance) {
+                  const clusterCount = isSoftwareGl
+                    ? 1
+                    : lc === 10
+                      ? 2 + Math.floor(rng() * 3)
+                      : lc === 20 || lc === 40
+                        ? 1 + Math.floor(rng() * 2)
+                        : 1;
+                  for (let cl = 0; cl < clusterCount; cl += 1) {
+                    if (tileTrees >= perTileTreeCap || treeList.length / 6 >= maxTrees) break;
+                    const roll = rng();
+                    let species = 0;
+                    if (lc === 10) {
+                      species = roll < 0.60 ? 0 : roll < 0.86 ? 1 : 3;
+                    } else if (lc === 40) {
+                      species = roll < 0.72 ? 2 : roll < 0.88 ? 1 : 0;
+                    } else if (lc === 50) {
+                      species = roll < 0.58 ? 1 : 2;
+                    } else {
+                      species = roll < 0.34 ? 3 : roll < 0.68 ? 0 : roll < 0.86 ? 2 : 1;
+                    }
+                    const jitterX = (rng() - 0.5) * stepX * 0.85;
+                    const jitterZ = (rng() - 0.5) * stepZ * 0.85;
+                    treeList.push(
+                      cx + jitterX,
+                      Math.max(0.7, cellH * 0.96 - 0.15),
+                      cz + jitterZ,
+                      0.95 + rng() * 1.25,
+                      rng() * Math.PI * 2,
+                      species,
+                    );
+                    tileTrees += 1;
+                  }
+                }
+              }
+
+              // Shoreline limestone boulders right along the 0.3..4.2 m waterline splash band
+              if (
+                cellMaxEdge > 1.2 &&
+                cellMaxEdge < 30 &&
+                cellH > 0.25 &&
+                cellH < 20 &&
                 tileRocks < perTileRockCap &&
                 rockList.length / 5 < maxRocks &&
-                rng() < 0.16
+                rng() < (isSoftwareGl ? 0.22 : 0.38)
               ) {
                 rockList.push(
-                  cx + (rng() - 0.5) * stepX * 0.5,
-                  cellH * 0.95,
-                  cz + (rng() - 0.5) * stepZ * 0.5,
-                  0.9 + rng() * 1.6,
+                  cx + (rng() - 0.5) * stepX * 0.65,
+                  cellH * 0.92,
+                  cz + (rng() - 0.5) * stepZ * 0.65,
+                  0.8 + rng() * 1.65,
                   rng() * Math.PI * 2,
                 );
                 tileRocks += 1;
@@ -619,7 +768,6 @@ export function buildCroatiaTerrainData(
     const len = Math.max(1e-4, Math.hypot(dx, dz));
     const waterDirX = dx / len;
     const waterDirZ = dz / len;
-    // Harbor builders orient +X toward open water (`rotateY` where local +X aligns with (waterDirX, waterDirZ))
     const yawRad = Math.atan2(-waterDirZ, waterDirX);
 
     return {
@@ -634,6 +782,94 @@ export function buildCroatiaTerrainData(
     };
   });
 
+  // Transform real OSM buildings, piers, beaches, and lighthouses inside visible passage corridor
+  const rotOsmYawToScene = (osmYaw: number): number => {
+    const ux = Math.cos(osmYaw);
+    const uy = Math.sin(osmYaw);
+    const dx = ux * frame.forward.east + uy * frame.forward.north;
+    const dz = -(ux * frame.left.east + uy * frame.left.north);
+    return Math.atan2(-dz, dx);
+  };
+
+  const maxBlds = isSoftwareGl ? 680 : 1650;
+  const buildings: CroatiaSceneBuilding[] = [];
+  const occupiedHouseCells = new Set<string>();
+  const houseCellM = 5.0;
+  for (const b of getDalmatiaBuildings()) {
+    if (buildings.length >= maxBlds) break;
+    const pt = croatiaPointToScene({ lon: b.lon, lat: b.lat }, frame, 0, 0, sceneMetersPerNm);
+    if (pt.x < corridorMinX || pt.x > corridorMaxX || pt.z < corridorMinZ || pt.z > corridorMaxZ) {
+      continue;
+    }
+    const cellKey = `${Math.round(pt.x / houseCellM)}:${Math.round(pt.z / houseCellM)}`;
+    if (occupiedHouseCells.has(cellKey)) continue;
+    occupiedHouseCells.add(cellKey);
+    const groundY = sampleRouteTerrainY(pt.x, pt.z);
+    if (groundY < 0.75 || groundY > 36) continue;
+    const gx1 = sampleRouteTerrainY(pt.x + 4, pt.z);
+    const gx0 = sampleRouteTerrainY(pt.x - 4, pt.z);
+    const gz1 = sampleRouteTerrainY(pt.x, pt.z + 4);
+    const gz0 = sampleRouteTerrainY(pt.x, pt.z - 4);
+    const bSlope = Math.hypot((gx1 - gx0) / 8, (gz1 - gz0) / 8);
+    if (bSlope > 0.48) continue;
+    buildings.push({
+      x: pt.x,
+      y: Math.max(0.85, groundY - 0.14),
+      z: pt.z,
+      widthM: clamp(b.widthM * 0.28, 2.4, 5.2),
+      depthM: clamp(b.depthM * 0.28, 2.2, 4.6),
+      yawRad: rotOsmYawToScene(b.yawRad),
+      levels: Math.min(3, Math.max(1, b.levels)),
+    });
+  }
+
+  const piers: CroatiaScenePier[] = [];
+  for (const p of getDalmatiaPiers()) {
+    const p1 = croatiaPointToScene({ lon: p.lon1, lat: p.lat1 }, frame, 0, 0, sceneMetersPerNm);
+    const p2 = croatiaPointToScene({ lon: p.lon2, lat: p.lat2 }, frame, 0, 0, sceneMetersPerNm);
+    const mx = (p1.x + p2.x) * 0.5;
+    const mz = (p1.z + p2.z) * 0.5;
+    if (mx < corridorMinX || mx > corridorMaxX || mz < corridorMinZ || mz > corridorMaxZ) {
+      continue;
+    }
+    piers.push({
+      x1: p1.x,
+      z1: p1.z,
+      x2: p2.x,
+      z2: p2.z,
+      widthM: clamp(p.widthM * 0.36, 1.4, 3.6),
+      kind: p.kind,
+    });
+  }
+
+  const beaches: CroatiaSceneBeach[] = [];
+  for (const b of getDalmatiaBeaches()) {
+    const pt = croatiaPointToScene({ lon: b.lon, lat: b.lat }, frame, 0, 0, sceneMetersPerNm);
+    if (pt.x < corridorMinX || pt.x > corridorMaxX || pt.z < corridorMinZ || pt.z > corridorMaxZ) {
+      continue;
+    }
+    beaches.push({
+      x: pt.x,
+      z: pt.z,
+      lengthM: clamp(b.lengthM * 0.14, 5.5, 24),
+      yawRad: rotOsmYawToScene(b.yawRad),
+    });
+  }
+
+  const lighthouses: CroatiaSceneLighthouse[] = [];
+  for (const lh of getDalmatiaLighthouses()) {
+    const pt = croatiaPointToScene({ lon: lh.lon, lat: lh.lat }, frame, 0, 0, sceneMetersPerNm);
+    if (pt.x < corridorMinX || pt.x > corridorMaxX || pt.z < corridorMinZ || pt.z > corridorMaxZ) {
+      continue;
+    }
+    lighthouses.push({
+      x: pt.x,
+      y: Math.max(0.8, sampleRouteTerrainY(pt.x, pt.z)),
+      z: pt.z,
+      heightM: lh.heightM,
+    });
+  }
+
   return {
     positions: new Float32Array(posList),
     colors: new Float32Array(colList),
@@ -643,6 +879,10 @@ export function buildCroatiaTerrainData(
     rocks: new Float32Array(rockList),
     walls: new Float32Array(wallList),
     ports,
+    buildings,
+    piers,
+    beaches,
+    lighthouses,
     triangleCount: Math.floor(idxList.length / 3),
     peakHeightM,
   };

@@ -71,23 +71,25 @@ export function WorldChartModal({
   onLaunchPassage,
   onSwitchBoat,
 }: WorldChartModalProps) {
+  const defaultOrigin = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-split') ?? HANDCRAFTED_HUBS[0];
+  const defaultDest = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-hvar') ?? HANDCRAFTED_HUBS[1];
   const [fromHub, setFromHub] = useState<WorldHub>(
-    () => HANDCRAFTED_HUBS.find((h) => h.id === currentFromId) ?? HANDCRAFTED_HUBS[0],
+    () => HANDCRAFTED_HUBS.find((h) => h.id === currentFromId) ?? defaultOrigin,
   );
   const [toHub, setToHub] = useState<WorldHub>(
-    () => HANDCRAFTED_HUBS.find((h) => h.id === currentToId) ?? HANDCRAFTED_HUBS[1],
+    () => HANDCRAFTED_HUBS.find((h) => h.id === currentToId) ?? defaultDest,
   );
   const [selectedStop, setSelectedStop] = useState<WorldHub>(toHub);
 
   useEffect(() => {
     if (open) {
-      const nextFrom = HANDCRAFTED_HUBS.find((h) => h.id === currentFromId) ?? HANDCRAFTED_HUBS[0];
-      const nextTo = HANDCRAFTED_HUBS.find((h) => h.id === currentToId) ?? HANDCRAFTED_HUBS[1];
+      const nextFrom = HANDCRAFTED_HUBS.find((h) => h.id === currentFromId) ?? defaultOrigin;
+      const nextTo = HANDCRAFTED_HUBS.find((h) => h.id === currentToId) ?? defaultDest;
       setFromHub(nextFrom);
       setToHub(nextTo);
       setSelectedStop(nextTo);
     }
-  }, [open, currentFromId, currentToId]);
+  }, [open, currentFromId, currentToId, defaultOrigin, defaultDest]);
 
   const proceduralAtolls = useMemo(
     () => generateIntermediateAnchorages(fromHub, toHub, 4),

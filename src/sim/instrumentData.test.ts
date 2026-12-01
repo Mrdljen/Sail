@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialSimulationState } from './physics';
+import { HANDCRAFTED_HUBS } from './worldHubs';
 import {
   formatRelativeWindAngle,
   toMarineInstrumentData,
@@ -8,7 +9,7 @@ import {
 } from './instrumentData';
 
 test('Signal K instrument readings include waypoint bearing, VMG, and a hull-relative upwind target', () => {
-  const state = createInitialSimulationState('elan-19');
+  const state = createInitialSimulationState('elan-19', HANDCRAFTED_HUBS[0], HANDCRAFTED_HUBS[1]);
   state.sogKts = 5;
   state.cogDeg = 90;
   const data = toMarineInstrumentData(state, 40);
