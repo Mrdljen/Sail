@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createResilientGltfLoader } from './resilientGltfLoader';
 import { BOAT_SPECS, EXTERIOR_MODELS } from '../sim/boats';
 import type { BoatId, CabinStation, CameraViewMode, ExteriorModelId, SimulationState } from '../types/sailing';
 import type { ProceduralTextureSet } from './proceduralTextures';
@@ -422,7 +422,7 @@ function filterIndexedTriangles(
 }
 
 const gltfTemplateCache = new Map<ExteriorModelId, Promise<THREE.Group>>();
-const gltfLoader = new GLTFLoader();
+const gltfLoader = createResilientGltfLoader();
 
 export function getRawBoatDimensions(modelId: ExteriorModelId): {
   rawHullLength: number;
@@ -645,6 +645,48 @@ export function buildSailboatModel(
     document.body.dataset.exteriorModel = exteriorModelId;
   }
 
+  // Lightweight instant hull + deck placeholder shown until the full multi-MB GLB finishes downloading
+  const placeholderHullGroup = new THREE.Group();
+  const phHullMat = new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.36, metalness: 0.06 });
+  const phStripeMat = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.42, metalness: 0.1 });
+  const phMastMat = new THREE.MeshStandardMaterial({ color: 0x26323f, roughness: 0.35, metalness: 0.78 });
+  const phHullGeo = new THREE.BoxGeometry(B * 0.88, 0.78 * scaleFactor, L * 0.72);
+  const phBowGeo = new THREE.ConeGeometry(B * 0.46, L * 0.34, 4);
+  phBowGeo.rotateY(Math.PI / 4);
+  phBowGeo.rotateX(-Math.PI / 2);
+  phBowGeo.scale(1.0, 0.56, 1.0);
+  const phCoachGeo = new THREE.BoxGeometry(B * 0.54, 0.36 * scaleFactor, L * 0.36);
+  const phMastY = rawToLocal(0, raw.gooseneckYRaw, raw.mastZRaw);
+  const phMastTop = rawToLocal(0, raw.mastTopYRaw, raw.mastZRaw);
+  const phMastH = Math.max(4, phMastTop.y - phMastY.y + 0.5);
+  const phMastGeo = new THREE.CylinderGeometry(0.05 * scaleFactor, 0.07 * scaleFactor, phMastH, 8);
+  const phHull = new THREE.Mesh(phHullGeo, phHullMat);
+  phHull.position.set(0, 0.14 * scaleFactor, L * 0.10);
+  const phBow = new THREE.Mesh(phBowGeo, phHullMat);
+  phBow.position.set(0, 0.18 * scaleFactor, -L * 0.38);
+  const phStripe = new THREE.Mesh(phHullGeo, phStripeMat);
+  phStripe.scale.set(1.02, 0.16, 1.01);
+  phStripe.position.set(0, 0.34 * scaleFactor, L * 0.10);
+  const phCoach = new THREE.Mesh(phCoachGeo, phHullMat);
+  phCoach.position.set(0, 0.62 * scaleFactor, -L * 0.04);
+  const phMast = new THREE.Mesh(phMastGeo, phMastMat);
+  phMast.position.set(0, phMastY.y + phMastH * 0.5 - 0.3, phMastY.z);
+  placeholderHullGroup.add(phHull, phBow, phStripe, phCoach, phMast);
+  exteriorHolder.add(placeholderHullGroup);
+
+  const disposePlaceholderHull = () => {
+    if (!placeholderHullGroup.parent) return;
+    exteriorHolder.remove(placeholderHullGroup);
+    phHullGeo.dispose();
+    phBowGeo.dispose();
+    phCoachGeo.dispose();
+    phMastGeo.dispose();
+    phHullMat.dispose();
+    phStripeMat.dispose();
+    phMastMat.dispose();
+  };
+  disposables.push({ dispose: disposePlaceholderHull });
+
   loadSanitizedGltfTemplate(exteriorModelId)
     .then((template) => {
       if (disposed) return;
@@ -663,6 +705,7 @@ export function buildSailboatModel(
       clone.position.set(0, -raw.rawWaterlineY, -raw.rawCenterZ);
       gltfWrap.add(clone);
 
+      disposePlaceholderHull();
       exteriorHolder.add(gltfWrap);
       loadedExteriorClone = gltfWrap;
       exteriorReady = true;

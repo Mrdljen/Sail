@@ -250,23 +250,23 @@ function createHarborPalmGroup(
   frondMat: THREE.Material,
   isSoftwareGl: boolean,
   disposables: Array<{ dispose: () => void }>,
-  heightM = 6.2,
+  heightM = 4.2,
 ): THREE.Group {
   const g = new THREE.Group();
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.18, heightM * 0.35, 0.08),
-    new THREE.Vector3(0.34, heightM * 0.72, 0.12),
-    new THREE.Vector3(0.28, heightM, 0.05),
+    new THREE.Vector3(0.14, heightM * 0.35, 0.06),
+    new THREE.Vector3(0.24, heightM * 0.72, 0.09),
+    new THREE.Vector3(0.20, heightM, 0.04),
   ]);
-  const trunkGeo = new THREE.TubeGeometry(curve, 10, 0.16, 7, false);
+  const trunkGeo = new THREE.TubeGeometry(curve, 10, 0.13, 7, false);
   // Taper trunk cleanly from base to crown
   const tPos = trunkGeo.getAttribute('position') as THREE.BufferAttribute;
   for (let i = 0; i < tPos.count; i += 1) {
     const yNorm = THREE.MathUtils.clamp(tPos.getY(i) / heightM, 0, 1);
     const taper = 1.25 - yNorm * 0.58;
-    const cx = THREE.MathUtils.lerp(0, 0.28, yNorm);
-    const cz = THREE.MathUtils.lerp(0, 0.05, yNorm);
+    const cx = THREE.MathUtils.lerp(0, 0.20, yNorm);
+    const cz = THREE.MathUtils.lerp(0, 0.04, yNorm);
     tPos.setX(i, cx + (tPos.getX(i) - cx) * taper);
     tPos.setZ(i, cz + (tPos.getZ(i) - cz) * taper);
   }
@@ -278,14 +278,14 @@ function createHarborPalmGroup(
   g.add(trunk);
 
   // Tapered arched palm frond blade geometry
-  const frondLen = 2.35;
-  const frondGeo = new THREE.PlaneGeometry(0.62, frondLen, 2, 6);
+  const frondLen = 1.65;
+  const frondGeo = new THREE.PlaneGeometry(0.46, frondLen, 2, 6);
   frondGeo.translate(0, frondLen * 0.5, 0);
   const fPos = frondGeo.getAttribute('position') as THREE.BufferAttribute;
   for (let i = 0; i < fPos.count; i += 1) {
     const u = THREE.MathUtils.clamp(fPos.getY(i) / frondLen, 0, 1);
     const taperW = Math.sin(Math.pow(u, 0.65) * Math.PI) * 1.15;
-    const droopZ = -Math.pow(u, 1.85) * 1.15;
+    const droopZ = -Math.pow(u, 1.85) * 0.82;
     fPos.setX(i, fPos.getX(i) * Math.max(0.08, taperW));
     fPos.setZ(i, fPos.getZ(i) + droopZ);
   }
@@ -294,7 +294,7 @@ function createHarborPalmGroup(
   disposables.push(frondGeo);
 
   const crown = new THREE.Group();
-  crown.position.set(0.28, heightM - 0.08, 0.05);
+  crown.position.set(0.20, heightM - 0.06, 0.04);
   const frondCount = 9;
   for (let i = 0; i < frondCount; i += 1) {
     const frond = new THREE.Mesh(frondGeo, frondMat);
@@ -420,7 +420,7 @@ function createCroatiaLand(
     }
     const shoreGeo = new THREE.ShapeGeometry(shape);
     shoreGeo.rotateX(-Math.PI / 2);
-    shoreGeo.translate(0, 0.02, 0);
+    shoreGeo.translate(0, 0.008, 0);
     disposables.push(shoreGeo);
     const shoreMesh = new THREE.Mesh(shoreGeo, shoreMat);
     shoreMesh.receiveShadow = !isSoftwareGl;
@@ -439,6 +439,8 @@ function createCroatiaLand(
       terrainUvs[i * 2 + 1] = data.positions[i * 3 + 2] / 36;
     }
     terrainGeo.setAttribute('uv', new THREE.BufferAttribute(terrainUvs, 2));
+    terrainGeo.setAttribute('aBioVeg', new THREE.BufferAttribute(data.vegMask, 1));
+    terrainGeo.setAttribute('aBioBarren', new THREE.BufferAttribute(data.barrenMask, 1));
     terrainGeo.setIndex(new THREE.BufferAttribute(data.indices, 1));
     terrainGeo.computeVertexNormals();
     terrainGeo.computeBoundingSphere();
@@ -454,8 +456,12 @@ function createCroatiaLand(
     terrainMat.onBeforeCompile = (shader) => {
       shader.vertexShader =
         `
+        attribute float aBioVeg;
+        attribute float aBioBarren;
         varying vec3 vLandPos;
         varying vec3 vLandNorm;
+        varying float vBioVeg;
+        varying float vBioBarren;
       ` + shader.vertexShader;
 
       shader.vertexShader = shader.vertexShader.replace(
@@ -464,6 +470,8 @@ function createCroatiaLand(
         #include <begin_vertex>
         vLandPos = position;
         vLandNorm = normalize(objectNormal);
+        vBioVeg = aBioVeg;
+        vBioBarren = aBioBarren;
         `,
       );
 
@@ -471,6 +479,8 @@ function createCroatiaLand(
         `
         varying vec3 vLandPos;
         varying vec3 vLandNorm;
+        varying float vBioVeg;
+        varying float vBioBarren;
 
         float landHash(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
@@ -525,30 +535,39 @@ function createCroatiaLand(
         float nFine = landNoise(vLandPos.xz * 0.34);
         float ridgeCrack = pow(1.0 - abs(landNoise(vLandPos.xz * 0.11 + warpV * 1.1) * 2.0 - 1.0), 3.0);
 
-        vec3 limeWhite = vec3(0.36, 0.335, 0.29);
-        vec3 limeWarm = vec3(0.21, 0.195, 0.168);
-        vec3 limeCrevice = vec3(0.085, 0.078, 0.068);
+        vec3 limeWhite = vec3(0.31, 0.29, 0.255);
+        vec3 limeWarm = vec3(0.20, 0.185, 0.160);
+        vec3 limeCrevice = vec3(0.080, 0.074, 0.065);
         vec3 wetRock = vec3(0.036, 0.033, 0.029);
 
         vec3 karstCol = mix(limeWarm, limeWhite, smoothstep(0.24, 0.78, nBroad * 0.65 + nFine * 0.35));
         float cliffFracture = ridgeCrack * smoothstep(0.26, 0.62, landSlope);
         karstCol = mix(karstCol, limeCrevice, cliffFracture * 0.58);
 
-        // Preserve ESA WorldCover greens/terra rossa while adding lush Aleppo pine & maquis foliage variation
-        float greenExcess = smoothstep(-0.004, 0.034, diffuseColor.g - diffuseColor.r * 0.96);
-        float cliffStrip = smoothstep(0.36, 0.64, landSlope);
-        float vegKeep = greenExcess * (1.0 - cliffStrip * 0.85) * smoothstep(0.85, 2.8, lh);
+        // Combine per-vertex biome signal with fine multi-scale Mediterranean pine/maquis shader patches
+        float naturalScrub = smoothstep(0.18, 0.66, nBroad * 0.60 + nMed * 0.40);
+        float isBarren = smoothstep(0.15, 0.65, vBioBarren);
+        float vegBase = mix(vBioVeg, max(vBioVeg, naturalScrub * 0.92), 1.0 - isBarren);
+        float cliffStrip = smoothstep(0.38, 0.70, landSlope);
+        float altTaper = 1.0 - smoothstep(48.0, 96.0, lh);
+        float vegKeep = clamp(
+          vegBase * (1.0 - isBarren * 0.94) * (1.0 - cliffStrip * 0.85) * smoothstep(1.30, 3.0, lh) * (0.64 + 0.36 * altTaper),
+          0.0,
+          0.96
+        );
 
-        vec3 deepPine = vec3(0.018, 0.044, 0.014);
-        vec3 sunlitMaquis = vec3(0.054, 0.094, 0.030);
-        vec3 canopyPattern = mix(deepPine, sunlitMaquis, smoothstep(0.22, 0.80, nMed * 0.64 + nFine * 0.36));
-        vec3 vegCol = mix(diffuseColor.rgb * (0.78 + 0.38 * nMed), canopyPattern, 0.54);
+        vec3 deepPine = vec3(0.014, 0.044, 0.012);
+        vec3 sunlitMaquis = vec3(0.048, 0.096, 0.025);
+        vec3 oliveScrub = vec3(0.070, 0.095, 0.036);
+        vec3 canopyPattern = mix(deepPine, sunlitMaquis, smoothstep(0.20, 0.78, nMed * 0.62 + nFine * 0.38));
+        canopyPattern = mix(canopyPattern, oliveScrub, smoothstep(0.62, 0.92, nBroad) * 0.44);
+        vec3 vegCol = mix(diffuseColor.rgb * (0.55 + 0.25 * nMed), canopyPattern, 0.84);
 
         vec3 landCol = mix(karstCol, vegCol, vegKeep);
 
-        // Natural organic coastal karst splash band (0.4..1.65m) & wet tidal waterline (0..0.44m)
-        float splashBand = 1.0 - smoothstep(0.75, 1.65 + nMed * 0.45, lh);
-        landCol = mix(landCol, mix(limeWhite, limeWarm, nFine * 0.35), splashBand * 0.62 * (1.0 - cliffStrip * 0.35));
+        // Natural organic coastal karst splash band (0.4..1.55m) & wet tidal waterline (0..0.44m)
+        float splashBand = 1.0 - smoothstep(0.65, 1.48 + nMed * 0.35, lh);
+        landCol = mix(landCol, mix(limeWhite, limeWarm, nFine * 0.35), splashBand * 0.58 * (1.0 - cliffStrip * 0.35));
         float wetBand = 1.0 - smoothstep(0.04, 0.42 + nMed * 0.22, lh);
         landCol = mix(landCol, wetRock, wetBand);
 
@@ -599,67 +618,67 @@ function createCroatiaLand(
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5f4833, roughness: 0.94, envMapIntensity: 0.16 });
 
     // Crooked forked trunk rooted firmly below ground (-0.35m)
-    const pineTrunkMain = new THREE.CylinderGeometry(0.15, 0.27, 3.4, 6);
-    pineTrunkMain.translate(0, 1.4, 0);
-    const pineForkA = new THREE.CylinderGeometry(0.08, 0.13, 1.7, 6);
+    const pineTrunkMain = new THREE.CylinderGeometry(0.11, 0.20, 2.3, 6);
+    pineTrunkMain.translate(0, 0.95, 0);
+    const pineForkA = new THREE.CylinderGeometry(0.06, 0.10, 1.15, 6);
     pineForkA.rotateZ(0.45);
-    pineForkA.translate(-0.44, 2.95, 0.15);
-    const pineForkB = new THREE.CylinderGeometry(0.08, 0.12, 1.6, 6);
+    pineForkA.translate(-0.30, 1.95, 0.10);
+    const pineForkB = new THREE.CylinderGeometry(0.06, 0.09, 1.1, 6);
     pineForkB.rotateZ(-0.42);
-    pineForkB.translate(0.41, 2.9, -0.18);
+    pineForkB.translate(0.28, 1.92, -0.12);
     const trunkGeo = mergeStaticParts([pineTrunkMain, pineForkA, pineForkB]);
 
-    // Aleppo Pine: smooth perturbed multi-lobe umbrella canopy with vertical AO
-    const pLobe1 = new THREE.IcosahedronGeometry(1.85, 2);
-    pLobe1.scale(1.42, 0.52, 1.28);
-    pLobe1.translate(0, 3.95, 0);
-    const pLobe2 = new THREE.IcosahedronGeometry(1.42, 2);
-    pLobe2.scale(1.28, 0.46, 1.15);
-    pLobe2.translate(1.18, 3.75, 0.55);
-    const pLobe3 = new THREE.IcosahedronGeometry(1.36, 2);
-    pLobe3.scale(1.22, 0.45, 1.18);
-    pLobe3.translate(-1.08, 3.68, -0.45);
-    const pLobe4 = new THREE.IcosahedronGeometry(1.15, 2);
-    pLobe4.scale(1.2, 0.42, 1.1);
-    pLobe4.translate(0.25, 4.35, -0.75);
+    // Aleppo Pine: smooth perturbed multi-lobe umbrella canopy with vertical AO (~3.4m base height)
+    const pLobe1 = new THREE.IcosahedronGeometry(1.32, 2);
+    pLobe1.scale(1.36, 0.50, 1.24);
+    pLobe1.translate(0, 2.65, 0);
+    const pLobe2 = new THREE.IcosahedronGeometry(1.02, 2);
+    pLobe2.scale(1.24, 0.45, 1.12);
+    pLobe2.translate(0.82, 2.52, 0.38);
+    const pLobe3 = new THREE.IcosahedronGeometry(0.98, 2);
+    pLobe3.scale(1.20, 0.44, 1.14);
+    pLobe3.translate(-0.76, 2.48, -0.32);
+    const pLobe4 = new THREE.IcosahedronGeometry(0.84, 2);
+    pLobe4.scale(1.18, 0.42, 1.08);
+    pLobe4.translate(0.18, 2.95, -0.52);
     const pineCrownGeo = styleCanopyGeometry(
       mergeStaticParts([pLobe1, pLobe2, pLobe3, pLobe4]),
-      3.1,
-      5.0,
-      0.24,
+      2.0,
+      3.5,
+      0.18,
       1.3,
     );
 
-    // Mediterranean Cypress: tall slender organic flame spire
-    const cLow = new THREE.ConeGeometry(0.90, 4.6, 10, 4);
-    cLow.translate(0, 3.0, 0);
-    const cMid = new THREE.ConeGeometry(0.74, 4.4, 10, 4);
-    cMid.translate(0.04, 5.0, -0.04);
-    const cTop = new THREE.ConeGeometry(0.46, 3.4, 10, 3);
-    cTop.translate(0, 6.9, 0);
+    // Mediterranean Cypress: slender organic flame spire (~5.2m base height)
+    const cLow = new THREE.ConeGeometry(0.62, 2.8, 10, 4);
+    cLow.translate(0, 1.9, 0);
+    const cMid = new THREE.ConeGeometry(0.50, 2.7, 10, 4);
+    cMid.translate(0.03, 3.1, -0.03);
+    const cTop = new THREE.ConeGeometry(0.32, 2.1, 10, 3);
+    cTop.translate(0, 4.25, 0);
     const cypressCrownGeo = styleCanopyGeometry(
       mergeStaticParts([cLow, cMid, cTop]),
-      0.8,
-      8.6,
-      0.11,
+      0.55,
+      5.35,
+      0.08,
       3.7,
     );
 
-    // Gnarled Olive: silvery-green layered clouds
-    const oLobe1 = new THREE.IcosahedronGeometry(1.38, 2);
-    oLobe1.scale(1.18, 0.68, 1.12);
-    oLobe1.translate(0, 2.25, 0);
-    const oLobe2 = new THREE.IcosahedronGeometry(1.08, 2);
-    oLobe2.scale(1.12, 0.62, 1.05);
-    oLobe2.translate(0.86, 2.05, 0.4);
-    const oLobe3 = new THREE.IcosahedronGeometry(1.02, 2);
-    oLobe3.scale(1.08, 0.62, 1.05);
-    oLobe3.translate(-0.78, 2.1, -0.35);
+    // Gnarled Olive: silvery-green layered clouds (~2.4m base height)
+    const oLobe1 = new THREE.IcosahedronGeometry(1.04, 2);
+    oLobe1.scale(1.16, 0.64, 1.10);
+    oLobe1.translate(0, 1.65, 0);
+    const oLobe2 = new THREE.IcosahedronGeometry(0.82, 2);
+    oLobe2.scale(1.10, 0.60, 1.04);
+    oLobe2.translate(0.64, 1.50, 0.30);
+    const oLobe3 = new THREE.IcosahedronGeometry(0.78, 2);
+    oLobe3.scale(1.06, 0.58, 1.04);
+    oLobe3.translate(-0.58, 1.54, -0.26);
     const oliveCrownGeo = styleCanopyGeometry(
       mergeStaticParts([oLobe1, oLobe2, oLobe3]),
-      1.3,
-      3.3,
-      0.18,
+      0.95,
+      2.45,
+      0.14,
       5.1,
     );
 
@@ -682,10 +701,10 @@ function createCroatiaLand(
     );
 
     const speciesSpecs = [
-      { geo: pineCrownGeo, baseColor: 0x2a4e26, trunkScaleY: 1.0, hasTrunk: true },
-      { geo: cypressCrownGeo, baseColor: 0x1f3a21, trunkScaleY: 0.48, hasTrunk: true },
-      { geo: oliveCrownGeo, baseColor: 0x62774b, trunkScaleY: 0.52, hasTrunk: true },
-      { geo: scrubCrownGeo, baseColor: 0x425c36, trunkScaleY: 0.25, hasTrunk: false },
+      { geo: pineCrownGeo, baseColor: 0x254b21, trunkScaleY: 1.0, hasTrunk: true },
+      { geo: cypressCrownGeo, baseColor: 0x1b371d, trunkScaleY: 0.48, hasTrunk: true },
+      { geo: oliveCrownGeo, baseColor: 0x5d7645, trunkScaleY: 0.52, hasTrunk: true },
+      { geo: scrubCrownGeo, baseColor: 0x3a582e, trunkScaleY: 0.25, hasTrunk: false },
     ];
     disposables.push(trunkGeo, trunkMat, pineCrownGeo, cypressCrownGeo, oliveCrownGeo, scrubCrownGeo);
 
@@ -902,7 +921,7 @@ function createCroatiaLand(
         portProps.add(bench);
       }
       for (const pz of [-24, -4, 16]) {
-        const palm = createHarborPalmGroup(palmTrunkMat, palmFrondMat, isSoftwareGl, disposables, 6.2);
+        const palm = createHarborPalmGroup(palmTrunkMat, palmFrondMat, isSoftwareGl, disposables, 4.2);
         palm.position.set(-4.8, 2.05, pz);
         palm.rotation.y = pz * 0.45;
         portProps.add(palm);
@@ -1063,7 +1082,7 @@ export class SailingSceneController {
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x5da1d6);
-    scene.fog = new THREE.FogExp2(0x7cb9de, 0.00020);
+    scene.fog = new THREE.FogExp2(0x7cb9de, 0.00014);
     this.scene = scene;
 
     // Studio Environment Reflections
@@ -1078,29 +1097,45 @@ export class SailingSceneController {
     camera.position.copy(this.camPosCurrent);
     this.camera = camera;
 
-    // Procedural Atmospheric Sky Dome (Sky.js) with calibrated Mediterranean azure gradient + volumetric clouds
+    // Procedural Atmospheric Sky Dome (Sky.js) with calibrated Mediterranean cerulean gradient + visible sunlit cumulus clouds
     const sky = new Sky();
     sky.scale.setScalar(1800);
     const skyMat = sky.material as THREE.ShaderMaterial;
     skyMat.fragmentShader = skyMat.fragmentShader
       .replace(
-        'vec3 cloudColor = skyAmbient + sunColor * shade;',
+        'vec3 texColor = ( Lin + L0 ) * 0.04 + sundiscColor + vec3( 0.0, 0.0003, 0.00075 );',
         `
-        vec3 azureSkyAmbient = mix(skyAmbient * 0.42, vec3(0.14, 0.34, 0.62) * max(dayFactor, 0.08), 0.35);
-        vec3 cloudColor = azureSkyAmbient + sunColor * shade * 0.48;
+        vec3 texColor = ( Lin + L0 ) * 0.04 + sundiscColor + vec3( 0.0, 0.0003, 0.00075 );
+        float skyHorizonBand = exp(-max(0.0, direction.y) * 9.0);
+        float dayWarmth = smoothstep(-0.04, 0.22, vSunDirection.y);
+        float goldenWarmth = smoothstep(0.36, 0.03, vSunDirection.y) * smoothstep(-0.06, 0.06, vSunDirection.y);
+        texColor *= mix(0.26, 0.44, skyHorizonBand);
+        vec3 adriaticAzure = vec3(0.08, 0.34, 0.88) * dayWarmth;
+        vec3 goldenHorizon = vec3(0.95, 0.56, 0.30) * goldenWarmth * (0.45 + 0.55 * max(0.0, cosTheta));
+        float clearSkyFactor = clamp(1.0 - skyHorizonBand * 1.06, 0.0, 1.0);
+        texColor = mix(texColor, max(texColor * vec3(0.68, 0.90, 1.24), adriaticAzure), clearSkyFactor * 0.64 * dayWarmth);
+        texColor += goldenHorizon * skyHorizonBand * 0.85;
         `,
       )
       .replace(
-        'gl_FragColor = vec4( texColor, 1.0 );',
+        'float cloudMask = smoothstep( threshold, threshold + 0.3, cloudNoise );',
+        'float cloudMask = smoothstep( threshold, threshold + 0.18, cloudNoise );',
+      )
+      .replace(
+        'vec3 cloudColor = skyAmbient + sunColor * shade;',
         `
-        float skyHorizonBand = exp(-max(0.0, direction.y) * 9.5);
-        float dayWarmth = smoothstep(-0.04, 0.25, vSunDirection.y);
-        // Scale down over-bright Preetham horizon HDR so ACES tone mapping preserves vibrant azure blue + distinct cumulus clouds
-        texColor *= mix(0.32, 0.48, skyHorizonBand);
-        vec3 adriaticAzure = vec3(0.08, 0.28, 0.62) * dayWarmth;
-        float clearSkyFactor = clamp(1.0 - skyHorizonBand * 1.15, 0.0, 1.0);
-        texColor = mix(texColor, max(texColor * vec3(0.76, 0.92, 1.18), adriaticAzure), clearSkyFactor * 0.42 * dayWarmth);
-        gl_FragColor = vec4( texColor, 1.0 );
+        float gWarm = smoothstep(0.36, 0.03, vSunDirection.y) * smoothstep(-0.06, 0.06, vSunDirection.y);
+        vec3 cloudLit = mix(vec3(1.52, 1.50, 1.44), vec3(1.65, 1.06, 0.66), gWarm * 0.78);
+        vec3 cloudBase = mix(vec3(0.36, 0.46, 0.60), vec3(0.54, 0.42, 0.48), gWarm * 0.65);
+        vec3 azureCloudBase = mix(cloudBase, cloudLit, clamp(shade * 1.15, 0.0, 1.0));
+        vec3 cloudColor = mix(skyAmbient * 0.35 + sunColor * shade * 0.45, azureCloudBase * max(dayFactor, 0.08), 0.78);
+        `,
+      )
+      .replace(
+        'vec3 cloudAerial = mix( texColor, cloudColor, Fex );',
+        `
+        float cloudVis = clamp(max(Fex.g, 0.32) * 0.65 + 0.35, 0.0, 1.0) * smoothstep(0.015, 0.12, direction.y);
+        vec3 cloudAerial = mix( texColor, cloudColor, cloudVis );
         `,
       );
     skyMat.needsUpdate = true;
@@ -1109,11 +1144,11 @@ export class SailingSceneController {
     skyUniforms['rayleigh'].value = 2.45;
     skyUniforms['mieCoefficient'].value = 0.00045;
     skyUniforms['mieDirectionalG'].value = 0.82;
-    skyUniforms['cloudScale'].value = 0.00048;
+    skyUniforms['cloudScale'].value = 0.00058;
     skyUniforms['cloudSpeed'].value = 0.000018;
-    skyUniforms['cloudCoverage'].value = 0.44;
-    skyUniforms['cloudDensity'].value = 0.68;
-    skyUniforms['cloudElevation'].value = 0.28;
+    skyUniforms['cloudCoverage'].value = 0.56;
+    skyUniforms['cloudDensity'].value = 0.80;
+    skyUniforms['cloudElevation'].value = 0.44;
     scene.add(sky);
     this.sky = sky;
     this.disposables.push(sky.geometry, sky.material);
@@ -1158,6 +1193,11 @@ export class SailingSceneController {
       this.textures,
       this.isSoftwareGl,
       this.currentExteriorModelId,
+      () => {
+        if (!this.disposed && this.isSoftwareGl) {
+          this.renderer.render(this.scene, this.camera);
+        }
+      },
     );
     this.boat.setViewMode(
       callbacks.getScreenState() === 'playing' ? callbacks.getCameraMode() : 'third-person',
@@ -1833,41 +1873,41 @@ export class SailingSceneController {
     const squallMix = state.weather.cloudCover;
 
     // Update Sky.js sun vector & atmospheric scattering
-    const elevationDeg = THREE.MathUtils.lerp(-8, 62, (sunArc + 1) * 0.5);
+    const elevationDeg = sunArc >= 0 ? THREE.MathUtils.lerp(1, 62, sunArc) : THREE.MathUtils.lerp(-8, 1, sunArc + 1);
     const phi = THREE.MathUtils.degToRad(90 - Math.max(-4, elevationDeg));
     const azimuthDeg = 120 + (tod / 24) * 160;
     const theta = THREE.MathUtils.degToRad(azimuthDeg);
     _v1.setFromSphericalCoords(1, phi, theta);
 
-    const goldenHour = daylight > 0.02 && daylight < 0.42 ? 1 - daylight / 0.42 : 0;
+    const goldenHour = daylight > 0.01 && daylight < 0.48 ? 1 - daylight / 0.48 : 0;
     const skyUniforms = this.sky.material.uniforms;
     skyUniforms['sunPosition'].value.copy(_v1);
-    skyUniforms['turbidity'].value = THREE.MathUtils.lerp(0.85, 8.5, squallMix) + goldenHour * 1.3;
+    skyUniforms['turbidity'].value = THREE.MathUtils.lerp(0.85, 8.5, squallMix) + goldenHour * 1.6;
     skyUniforms['rayleigh'].value = THREE.MathUtils.lerp(2.45, 0.55, squallMix);
-    skyUniforms['mieCoefficient'].value = THREE.MathUtils.lerp(0.00045, 0.005, squallMix) + goldenHour * 0.0012;
+    skyUniforms['mieCoefficient'].value = THREE.MathUtils.lerp(0.00045, 0.005, squallMix) + goldenHour * 0.0014;
     skyUniforms['mieDirectionalG'].value = 0.82;
 
     // Toggle Sky vs Starfield at night + update Sky.js volumetric clouds
     const nightWeight = THREE.MathUtils.clamp((0.22 - daylight) / 0.22, 0, 1);
     this.sky.visible = nightWeight < 0.96;
     this.starfield.material.opacity = nightWeight * (1 - squallMix * 0.85) * 0.9;
-    skyUniforms['cloudCoverage'].value = THREE.MathUtils.lerp(0.44, 0.82, squallMix);
-    skyUniforms['cloudDensity'].value = THREE.MathUtils.lerp(0.68, 0.84, squallMix);
-    skyUniforms['cloudElevation'].value = THREE.MathUtils.lerp(0.28, 0.48, squallMix);
+    skyUniforms['cloudCoverage'].value = THREE.MathUtils.lerp(0.56, 0.84, squallMix);
+    skyUniforms['cloudDensity'].value = THREE.MathUtils.lerp(0.80, 0.88, squallMix);
+    skyUniforms['cloudElevation'].value = THREE.MathUtils.lerp(0.44, 0.60, squallMix);
     skyUniforms['time'].value = this.elapsedSec;
 
     // Dalmatian light & crisp aerial perspective: bleached summer noon + warm low-sun stone glow
-    _skyColor.copy(_tradeFog).lerp(_goldenFog, goldenHour * 0.62).lerp(_squallFog, squallMix * 0.92);
+    _skyColor.copy(_tradeFog).lerp(_goldenFog, goldenHour * 0.72).lerp(_squallFog, squallMix * 0.92);
     if (daylight < 0.35) {
       _skyColor.lerp(_nightFog, (0.35 - daylight) * 2.5);
     }
     (this.scene.background as THREE.Color).copy(_skyColor);
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(_skyColor);
-      this.scene.fog.density = 0.00020 + goldenHour * 0.00014 + squallMix * 0.0022;
+      this.scene.fog.density = 0.00014 + goldenHour * 0.00012 + squallMix * 0.0022;
     }
 
-    _sunColor.copy(_tradeSun).lerp(_sunsetSun, goldenHour * 0.85).lerp(_squallSun, squallMix);
+    _sunColor.copy(_tradeSun).lerp(_sunsetSun, goldenHour * 0.92).lerp(_squallSun, squallMix);
     this.sunLight.color.copy(_sunColor);
     this.sunLight.position.copy(_v1).multiplyScalar(90);
     this.sunLight.intensity = (0.55 + daylight * 2.45) * (1 - squallMix * 0.48);
@@ -2170,9 +2210,9 @@ export class SailingSceneController {
       }
     }
 
-    // Smooth exponential damping across all transitions & cabin station walking
-    const dampAlpha = 1 - Math.exp(-8.5 * camDt);
-    const fpDampAlpha = modeChanged && mode === 'first-person-cabin' ? 1.0 : 1 - Math.exp(-9.0 * camDt);
+    // Smooth exponential damping for cabin station walks; instant snap on 1st-person view toggle
+    const dampAlpha = modeChanged ? 1.0 : 1 - Math.exp(-8.5 * camDt);
+    const fpDampAlpha = modeChanged && mode !== 'third-person' ? 1.0 : 1 - Math.exp(-9.0 * camDt);
 
     // Natural human cockpit peripheral FOV in 1st-person helm/cabin vs 54° 3rd-person chase
     const targetFov =

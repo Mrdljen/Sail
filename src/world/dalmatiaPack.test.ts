@@ -27,6 +27,16 @@ test('Copernicus DEM GLO-30 elevations distinguish Dalmatian mountains & islands
   // Open Vis / Adriatic channel water stays at 0 m
   const openSeaM = sampleDalmatiaElevationM(16.0, 43.18);
   assert.ok(openSeaM !== null && openSeaM < 2, `Expected open Adriatic sea ~0m, got ${openSeaM}`);
+
+  // High-resolution Sibenik-to-Zirje archipelago island crests retain true DEM relief
+  const zlarinM = sampleDalmatiaElevationM(15.842, 43.688);
+  const zirjeM = sampleDalmatiaElevationM(15.675, 43.648);
+  const kakanM = sampleDalmatiaElevationM(15.691, 43.706);
+  const prvicM = sampleDalmatiaElevationM(15.797, 43.728);
+  assert.ok(zlarinM !== null && zlarinM > 120, `Expected Zlarin Klepac > 120m, got ${zlarinM}`);
+  assert.ok(zirjeM !== null && zirjeM > 90, `Expected Zirje Kapic > 90m, got ${zirjeM}`);
+  assert.ok(kakanM !== null && kakanM > 70, `Expected Kakan ridge > 70m, got ${kakanM}`);
+  assert.ok(prvicM !== null && prvicM > 50, `Expected Prvic ridge > 50m, got ${prvicM}`);
 });
 
 test('ESA WorldCover 10m land-cover classes and canopy density populate across Dalmatia', () => {

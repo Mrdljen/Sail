@@ -155,7 +155,13 @@ test('Fixed-timestep determinism & v1 save migration restores boat model mapping
   const defaultState = createInitialSimulationState('elan-19');
   assert.equal(defaultState.passage.fromHubId, 'croatia-split');
   assert.equal(defaultState.passage.toHubId, 'croatia-hvar');
+  assert.equal(defaultState.passage.totalDistanceNm, 19);
   assert.ok(defaultState.passage.depthM >= 4);
+
+  const zadar = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-zadar')!;
+  const kornati = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-kornati')!;
+  const zadarKornati = createInitialSimulationState('elan-19', zadar, kornati);
+  assert.equal(zadarKornati.passage.totalDistanceNm, 24);
 });
 
 test('Croatian ports stay in their 7-port regional network for expeditions and EMODnet depths', () => {

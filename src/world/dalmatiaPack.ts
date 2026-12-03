@@ -1,6 +1,10 @@
 import {
   DALMATIA_ELEV_INT16_B64,
   DALMATIA_REAL_META,
+  DALMATIA_SIBENIK_ELEV_INT16_B64,
+  DALMATIA_SIBENIK_META,
+  DALMATIA_SIBENIK_VEGPCT_U8_B64,
+  DALMATIA_SIBENIK_WORLDCOVER_U8_B64,
   DALMATIA_VEGPCT_U8_B64,
   DALMATIA_WORLDCOVER_U8_B64,
 } from './dalmatiaRealData.js';
@@ -53,9 +57,14 @@ export interface OsmLighthouseRecord {
   heightM: number;
 }
 
-let cachedElev: Int16Array | null = null;
-let cachedWc: Uint8Array | null = null;
-let cachedVeg: Uint8Array | null = null;
+interface RealGridBuffers {
+  elev: Int16Array;
+  wc: Uint8Array;
+  veg: Uint8Array;
+}
+
+let cachedDalmatiaGrids: RealGridBuffers | null = null;
+let cachedSibenikGrids: RealGridBuffers | null = null;
 
 function decodeB64Bytes(b64: string): Uint8Array {
   if (typeof Buffer !== 'undefined') {
@@ -70,16 +79,46 @@ function decodeB64Bytes(b64: string): Uint8Array {
   return out;
 }
 
-function ensureGrids(): { elev: Int16Array; wc: Uint8Array; veg: Uint8Array } {
-  if (!cachedElev || !cachedWc || !cachedVeg) {
-    const eBytes = decodeB64Bytes(DALMATIA_ELEV_INT16_B64);
-    const eCopy = new ArrayBuffer(eBytes.byteLength);
-    new Uint8Array(eCopy).set(eBytes);
-    cachedElev = new Int16Array(eCopy);
-    cachedWc = decodeB64Bytes(DALMATIA_WORLDCOVER_U8_B64);
-    cachedVeg = decodeB64Bytes(DALMATIA_VEGPCT_U8_B64);
+function decodeGridBuffers(elevB64: string, wcB64: string, vegB64: string): RealGridBuffers {
+  const eBytes = decodeB64Bytes(elevB64);
+  const eCopy = new ArrayBuffer(eBytes.byteLength);
+  new Uint8Array(eCopy).set(eBytes);
+  return {
+    elev: new Int16Array(eCopy),
+    wc: decodeB64Bytes(wcB64),
+    veg: decodeB64Bytes(vegB64),
+  };
+}
+
+function ensureGrids(): RealGridBuffers {
+  if (!cachedDalmatiaGrids) {
+    cachedDalmatiaGrids = decodeGridBuffers(
+      DALMATIA_ELEV_INT16_B64,
+      DALMATIA_WORLDCOVER_U8_B64,
+      DALMATIA_VEGPCT_U8_B64,
+    );
   }
-  return { elev: cachedElev, wc: cachedWc, veg: cachedVeg };
+  return cachedDalmatiaGrids;
+}
+
+function ensureSibenikGrids(): RealGridBuffers {
+  if (!cachedSibenikGrids) {
+    cachedSibenikGrids = decodeGridBuffers(
+      DALMATIA_SIBENIK_ELEV_INT16_B64,
+      DALMATIA_SIBENIK_WORLDCOVER_U8_B64,
+      DALMATIA_SIBENIK_VEGPCT_U8_B64,
+    );
+  }
+  return cachedSibenikGrids;
+}
+
+export function isInsideSibenikHighResPack(lon: number, lat: number): boolean {
+  return (
+    lon >= DALMATIA_SIBENIK_META.lonMin &&
+    lon <= DALMATIA_SIBENIK_META.lonMax &&
+    lat >= DALMATIA_SIBENIK_META.latMin &&
+    lat <= DALMATIA_SIBENIK_META.latMax
+  );
 }
 
 export function isInsideDalmatiaRealPack(lon: number, lat: number): boolean {
@@ -94,8 +133,11 @@ export function isInsideDalmatiaRealPack(lon: number, lat: number): boolean {
 /** Bilinearly samples Copernicus DEM 30m elevation (meters above sea level) at `(lon, lat)`. */
 export function sampleDalmatiaElevationM(lon: number, lat: number): number | null {
   if (!isInsideDalmatiaRealPack(lon, lat)) return null;
-  const { elev } = ensureGrids();
-  const { lonMin, lonMax, latMin, latMax, width, height, unitScaleM } = DALMATIA_REAL_META;
+  const useSib = isInsideSibenikHighResPack(lon, lat);
+  const { elev } = useSib ? ensureSibenikGrids() : ensureGrids();
+  const { lonMin, lonMax, latMin, latMax, width, height, unitScaleM } = useSib
+    ? DALMATIA_SIBENIK_META
+    : DALMATIA_REAL_META;
   const fx = ((lon - lonMin) / (lonMax - lonMin)) * (width - 1);
   const fy = ((lat - latMin) / (latMax - latMin)) * (height - 1);
   const ix = Math.max(0, Math.min(width - 2, Math.floor(fx)));
@@ -113,8 +155,11 @@ export function sampleDalmatiaElevationM(lon: number, lat: number): number | nul
 /** Nearest ESA WorldCover 10m v200 dominant land-cover class at `(lon, lat)`. */
 export function sampleDalmatiaLandCover(lon: number, lat: number): WorldCoverClass {
   if (!isInsideDalmatiaRealPack(lon, lat)) return 60;
-  const { wc } = ensureGrids();
-  const { lonMin, lonMax, latMin, latMax, width, height } = DALMATIA_REAL_META;
+  const useSib = isInsideSibenikHighResPack(lon, lat);
+  const { wc } = useSib ? ensureSibenikGrids() : ensureGrids();
+  const { lonMin, lonMax, latMin, latMax, width, height } = useSib
+    ? DALMATIA_SIBENIK_META
+    : DALMATIA_REAL_META;
   const ix = Math.max(
     0,
     Math.min(width - 1, Math.round(((lon - lonMin) / (lonMax - lonMin)) * (width - 1))),
@@ -133,8 +178,11 @@ export function sampleDalmatiaLandCover(lon: number, lat: number): WorldCoverCla
 /** Bilinearly samples ESA WorldCover canopy/scrub density fraction `[0..1]` at `(lon, lat)`. */
 export function sampleDalmatiaTreeFraction(lon: number, lat: number): number {
   if (!isInsideDalmatiaRealPack(lon, lat)) return 0.2;
-  const { veg } = ensureGrids();
-  const { lonMin, lonMax, latMin, latMax, width, height } = DALMATIA_REAL_META;
+  const useSib = isInsideSibenikHighResPack(lon, lat);
+  const { veg } = useSib ? ensureSibenikGrids() : ensureGrids();
+  const { lonMin, lonMax, latMin, latMax, width, height } = useSib
+    ? DALMATIA_SIBENIK_META
+    : DALMATIA_REAL_META;
   const fx = ((lon - lonMin) / (lonMax - lonMin)) * (width - 1);
   const fy = ((lat - latMin) / (latMax - latMin)) * (height - 1);
   const ix = Math.max(0, Math.min(width - 2, Math.floor(fx)));

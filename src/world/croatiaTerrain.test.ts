@@ -5,6 +5,7 @@ import { createInitialSimulationState } from '../sim/physics';
 import {
   createCroatiaRouteFrame,
   croatiaContainsLand,
+  croatiaPointToScene,
   croatiaRoutePositionToGeo,
 } from './croatiaCoast.js';
 import { buildCroatiaTerrainData } from './croatiaTerrain';
@@ -87,11 +88,106 @@ test('[heavy] buildCroatiaTerrainData produces deterministic 3D Dalmatian terrai
 });
 
 test('Software-WebGL Croatia terrain honors tighter triangle and instance caps', () => {
-  const sw = buildCroatiaTerrainData(SPLIT, DUBROVNIK, 90, PASSAGE_NM_TO_WORLD_M, true);
+  const sw = buildCroatiaTerrainData(SPLIT, DUBROVNIK, 86, PASSAGE_NM_TO_WORLD_M, true);
   assert.ok(sw.triangleCount > 500 && sw.triangleCount <= 14000, `SW GL triangles ${sw.triangleCount}`);
   assert.ok(sw.trees.length / 6 <= 140);
   assert.ok(sw.rocks.length / 5 <= 90);
   assert.ok(sw.walls.length / 6 <= 40);
+});
+
+test('All major Dalmatian corridor islands mesh cleanly with zero offshore bleed and realistic relief order', () => {
+  const HVAR = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-hvar')!;
+  const KORCULA = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-korcula')!;
+
+  const sampleMaxNear = (
+    td: ReturnType<typeof buildCroatiaTerrainData>,
+    frame: ReturnType<typeof createCroatiaRouteFrame>,
+    lon: number,
+    lat: number,
+    radiusM = 90,
+  ) => {
+    const pt = croatiaPointToScene({ lon, lat }, frame, 0, 0, PASSAGE_NM_TO_WORLD_M);
+    let maxY = -Infinity;
+    let count = 0;
+    for (let i = 0; i < td.positions.length; i += 3) {
+      if (Math.hypot(td.positions[i] - pt.x, td.positions[i + 2] - pt.z) < radiusM) {
+        count += 1;
+        if (td.positions[i + 1] > maxY) maxY = td.positions[i + 1];
+      }
+    }
+    return { count, maxY };
+  };
+
+  // 1. Split -> Hvar (19 NM): Solta, Brac, Hvar, Pakleni, and Vis must all be meshed
+  const splitHvar = buildCroatiaTerrainData(SPLIT, HVAR, 19, PASSAGE_NM_TO_WORLD_M, false);
+  const shFrame = createCroatiaRouteFrame(SPLIT, HVAR, 19);
+  const solta = sampleMaxNear(splitHvar, shFrame, 16.29, 43.38);
+  const brac = sampleMaxNear(splitHvar, shFrame, 16.65, 43.32);
+  const hvarRidge = sampleMaxNear(splitHvar, shFrame, 16.60, 43.15);
+  const pakleni = sampleMaxNear(splitHvar, shFrame, 16.37, 43.16);
+  const vis = sampleMaxNear(splitHvar, shFrame, 16.15, 43.05);
+  const mosor = sampleMaxNear(splitHvar, shFrame, 16.64, 43.53);
+  assert.ok(solta.count > 10 && solta.maxY > 12, `Solta missing/flat: ${JSON.stringify(solta)}`);
+  assert.ok(brac.count > 10 && brac.maxY > solta.maxY, `Brac must tower over Solta: ${brac.maxY} vs ${solta.maxY}`);
+  assert.ok(hvarRidge.count > 10 && hvarRidge.maxY > pakleni.maxY * 3, `Hvar ridge must rise above Pakleni`);
+  assert.ok(pakleni.count > 10 && pakleni.maxY > 2.5, `Pakleni missing/flat: ${JSON.stringify(pakleni)}`);
+  assert.ok(vis.count > 10 && vis.maxY > 30, `Vis missing/flat: ${JSON.stringify(vis)}`);
+  assert.ok(mosor.maxY > brac.maxY, `Mainland Mosor (${mosor.maxY}) rises above Brac (${brac.maxY})`);
+
+  // 2. Zadar -> Kornati (24 NM): Ugljan, Pasman, Dugi Otok, Kornat, Zut must all be meshed
+  const zadarKornati = buildCroatiaTerrainData(ZADAR, KORNATI, 24, PASSAGE_NM_TO_WORLD_M, false);
+  const zkFrame = createCroatiaRouteFrame(ZADAR, KORNATI, 24);
+  for (const [label, lon, lat] of [
+    ['Ugljan', 15.18, 44.08],
+    ['Pasman', 15.38, 43.95],
+    ['Dugi Otok', 14.99, 44.08],
+    ['Kornat', 15.33, 43.80],
+    ['Zut', 15.31, 43.87],
+  ] as const) {
+    const res = sampleMaxNear(zadarKornati, zkFrame, lon, lat);
+    assert.ok(res.count > 10 && res.maxY > 8, `${label} missing or too flat on Zadar->Kornati: ${JSON.stringify(res)}`);
+  }
+
+  // 3. Zadar -> Sibenik (34 NM) & Kornati -> Sibenik (20 NM): Sibenik Bay, Kanal sv. Ante, and Zlarin..Zirje islands
+  const SIBENIK = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-sibenik')!;
+  const zadarSibenik = buildCroatiaTerrainData(ZADAR, SIBENIK, 34, PASSAGE_NM_TO_WORLD_M, false);
+  const zsFrame = createCroatiaRouteFrame(ZADAR, SIBENIK, 34);
+  for (const [label, lon, lat, minY] of [
+    ['Zlarin', 15.842, 43.688, 16],
+    ['Prvic', 15.796, 43.729, 8],
+    ['Tijat', 15.766, 43.723, 10],
+    ['Zmajan', 15.746, 43.697, 13],
+    ['Kaprije', 15.710, 43.690, 12],
+    ['Kakan', 15.675, 43.696, 11],
+    ['Zirje', 15.675, 43.648, 13],
+    ['Sibenik Old Town slopes', 15.894, 43.740, 18],
+  ] as const) {
+    const res = sampleMaxNear(zadarSibenik, zsFrame, lon, lat, 65);
+    assert.ok(res.count > 10 && res.maxY >= minY, `${label} missing or too flat on Zadar->Sibenik: ${JSON.stringify(res)}`);
+  }
+  // Ensure Kanal sv. Ante remains open water with no terrain vertices bridging the channel
+  const kanalWater = sampleMaxNear(zadarSibenik, zsFrame, 15.862, 43.7248, 3);
+  assert.equal(kanalWater.count, 0, `Kanal sv. Ante channel should remain open water, got ${JSON.stringify(kanalWater)}`);
+
+  // 4. Zero offshore bleed on Zadar -> Sibenik, Hvar -> Korcula (38 NM) and Korcula -> Dubrovnik (40 NM)
+  for (const [from, to, nm] of [
+    [ZADAR, SIBENIK, 34],
+    [HVAR, KORCULA, 38],
+    [KORCULA, DUBROVNIK, 40],
+  ] as const) {
+    const td = buildCroatiaTerrainData(from, to, nm, PASSAGE_NM_TO_WORLD_M, false);
+    const frame = createCroatiaRouteFrame(from, to, nm);
+    for (let i = 0; i < td.positions.length; i += 3) {
+      if (td.positions[i + 1] > 0.01) {
+        const geo = croatiaRoutePositionToGeo(
+          frame,
+          td.positions[i] / PASSAGE_NM_TO_WORLD_M,
+          -td.positions[i + 2] / PASSAGE_NM_TO_WORLD_M,
+        );
+        assert.ok(croatiaContainsLand(geo.lon, geo.lat), `${from.id}->${to.id} vertex bled offshore`);
+      }
+    }
+  }
 });
 
 test('All 28 Trade-Wind hubs spawn >= 50 m clear of islands, piers, breakwaters, and moored boats', () => {

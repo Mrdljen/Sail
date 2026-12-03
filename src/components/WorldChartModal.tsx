@@ -8,7 +8,7 @@ import {
   MONTH_NAMES,
 } from '../sim/worldHubs';
 import { BOAT_ORDER, BOAT_SPECS } from '../sim/boats';
-import { CROATIA_COAST_DATA, getCroatiaCoastBounds } from '../world/croatiaCoast.js';
+import { CROATIA_COAST_DATA, getCroatiaCoastBounds, isCroatiaPassage } from '../world/croatiaCoast.js';
 import type { BoatId, WorldHub } from '../types/sailing';
 
 interface WorldChartModalProps {
@@ -32,16 +32,16 @@ function projectLonLat(lon: number, lat: number): { x: number; y: number } {
 }
 
 const CROATIA_DETAIL_BOUNDS = getCroatiaCoastBounds();
-const CROATIA_DETAIL_SCALE = Math.min(
-  216 / (CROATIA_DETAIL_BOUNDS.maxLon - CROATIA_DETAIL_BOUNDS.minLon),
-  126 / (CROATIA_DETAIL_BOUNDS.maxLat - CROATIA_DETAIL_BOUNDS.minLat),
-);
-const CROATIA_DETAIL_OFFSET_X = (240 - (CROATIA_DETAIL_BOUNDS.maxLon - CROATIA_DETAIL_BOUNDS.minLon) * CROATIA_DETAIL_SCALE) / 2;
-const CROATIA_DETAIL_OFFSET_Y = (150 - (CROATIA_DETAIL_BOUNDS.maxLat - CROATIA_DETAIL_BOUNDS.minLat) * CROATIA_DETAIL_SCALE) / 2;
+const CROATIA_MID_LAT_COS = Math.cos((((CROATIA_DETAIL_BOUNDS.minLat + CROATIA_DETAIL_BOUNDS.maxLat) * 0.5) * Math.PI) / 180);
+const CROATIA_SPAN_X = (CROATIA_DETAIL_BOUNDS.maxLon - CROATIA_DETAIL_BOUNDS.minLon) * CROATIA_MID_LAT_COS;
+const CROATIA_SPAN_Y = CROATIA_DETAIL_BOUNDS.maxLat - CROATIA_DETAIL_BOUNDS.minLat;
+const CROATIA_DETAIL_SCALE = Math.min(216 / CROATIA_SPAN_X, 126 / CROATIA_SPAN_Y);
+const CROATIA_DETAIL_OFFSET_X = (240 - CROATIA_SPAN_X * CROATIA_DETAIL_SCALE) / 2;
+const CROATIA_DETAIL_OFFSET_Y = (150 - CROATIA_SPAN_Y * CROATIA_DETAIL_SCALE) / 2;
 
 function projectCroatiaDetail(lon: number, lat: number): { x: number; y: number } {
   return {
-    x: CROATIA_DETAIL_OFFSET_X + (lon - CROATIA_DETAIL_BOUNDS.minLon) * CROATIA_DETAIL_SCALE,
+    x: CROATIA_DETAIL_OFFSET_X + (lon - CROATIA_DETAIL_BOUNDS.minLon) * CROATIA_MID_LAT_COS * CROATIA_DETAIL_SCALE,
     y: 150 - CROATIA_DETAIL_OFFSET_Y - (lat - CROATIA_DETAIL_BOUNDS.minLat) * CROATIA_DETAIL_SCALE,
   };
 }
@@ -100,10 +100,13 @@ export function WorldChartModal({
 
   const croatiaHubs = HANDCRAFTED_HUBS.filter((hub) => hub.routeNetwork === 'croatia-adriatic');
 
+  const isCroatiaLeg = isCroatiaPassage(fromHub.id, selectedStop.id);
   const legDistanceNm =
     fromHub.id === 'lanzarote' && selectedStop.id === 'la-gomera'
       ? 100
-      : Math.max(45, computeGreatCircleNm(fromHub.lat, fromHub.lon, selectedStop.lat, selectedStop.lon));
+      : isCroatiaLeg
+        ? Math.max(1, computeGreatCircleNm(fromHub.lat, fromHub.lon, selectedStop.lat, selectedStop.lon))
+        : Math.max(45, computeGreatCircleNm(fromHub.lat, fromHub.lon, selectedStop.lat, selectedStop.lon));
   const cycloneAlert = isCycloneRiskMonth(selectedStop, monthOfYear);
   const routeCompatible =
     routeNetworkFor(fromHub) === routeNetworkFor(selectedStop) && fromHub.id !== selectedStop.id;

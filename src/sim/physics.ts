@@ -180,11 +180,13 @@ export function createInitialSimulationState(
   const origin = fromHub ?? defaultOrigin;
   const dest = toHub ?? defaultDest;
 
+  const isCroatiaRoute = isCroatiaPassage(origin.id, dest.id);
   const isDefaultVerticalSlice = origin.id === 'lanzarote' && dest.id === 'la-gomera';
   const totalDistanceNm = isDefaultVerticalSlice
     ? 100
-    : Math.max(45, computeGreatCircleNm(origin.lat, origin.lon, dest.lat, dest.lon));
-  const isCroatiaRoute = isCroatiaPassage(origin.id, dest.id);
+    : isCroatiaRoute
+      ? Math.max(1, computeGreatCircleNm(origin.lat, origin.lon, dest.lat, dest.lon))
+      : Math.max(45, computeGreatCircleNm(origin.lat, origin.lon, dest.lat, dest.lon));
   const initialHeadingDeg = isCroatiaRoute ? croatiaRouteBearingDeg(origin, dest) : 90;
   const croatiaSpawn = isCroatiaRoute
     ? findClearCroatiaSpawn(
@@ -416,7 +418,21 @@ export function migrateSaveState(rawParsed: unknown): SimulationState {
     inventory: { ...base.inventory, ...(parsed.inventory ?? {}) },
     anchor: { ...base.anchor, ...(parsed.anchor ?? {}) },
     weather: { ...base.weather, ...(parsed.weather ?? {}) },
-    passage: { ...base.passage, ...(parsed.passage ?? {}) },
+    passage: (() => {
+      const mergedPassage = { ...base.passage, ...(parsed.passage ?? {}) };
+      if (
+        isCroatiaPassage(mergedPassage.fromHubId, mergedPassage.toHubId) &&
+        typeof parsed.passage?.totalDistanceNm === 'number' &&
+        parsed.passage.totalDistanceNm > 0 &&
+        Math.abs(parsed.passage.totalDistanceNm - base.passage.totalDistanceNm) > 0.5
+      ) {
+        const scale = base.passage.totalDistanceNm / parsed.passage.totalDistanceNm;
+        mergedPassage.xNm = (mergedPassage.xNm ?? base.passage.xNm) * scale;
+        mergedPassage.zNm = (mergedPassage.zNm ?? base.passage.zNm) * scale;
+        mergedPassage.totalDistanceNm = base.passage.totalDistanceNm;
+      }
+      return mergedPassage;
+    })(),
     distress: parsed.distress ?? null,
   };
 }

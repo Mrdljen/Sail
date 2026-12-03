@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createResilientGltfLoader } from './resilientGltfLoader';
 
 export type CoastalAssetId =
   | 'lighthouse-tower'
@@ -38,7 +39,7 @@ let sharedLoader: GLTFLoader | null = null;
 
 function getLoader(): GLTFLoader {
   if (!sharedLoader) {
-    sharedLoader = new GLTFLoader();
+    sharedLoader = createResilientGltfLoader();
   }
   return sharedLoader;
 }

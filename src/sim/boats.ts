@@ -575,11 +575,16 @@ export function generatePortContracts(
     sameNetworkHubs.find((hub) => hub.id !== origin.id && hub.id !== dest.id) ??
     sameNetworkHubs[0];
 
+  const isCroatiaLeg = network === 'croatia-adriatic';
   const legNm =
     origin.id === 'lanzarote' && dest.id === 'la-gomera'
       ? 100
-      : Math.max(45, computeGreatCircleNm(origin.lat, origin.lon, dest.lat, dest.lon));
-  const onwardNm = Math.max(60, computeGreatCircleNm(origin.lat, origin.lon, onward.lat, onward.lon));
+      : isCroatiaLeg
+        ? Math.max(1, computeGreatCircleNm(origin.lat, origin.lon, dest.lat, dest.lon))
+        : Math.max(45, computeGreatCircleNm(origin.lat, origin.lon, dest.lat, dest.lon));
+  const onwardNm = isCroatiaLeg
+    ? Math.max(1, computeGreatCircleNm(origin.lat, origin.lon, onward.lat, onward.lon))
+    : Math.max(60, computeGreatCircleNm(origin.lat, origin.lon, onward.lat, onward.lon));
   const spec = BOAT_SPECS[boatId];
   const vesselMult = 0.85 + spec.lengthFt * 0.017;
 

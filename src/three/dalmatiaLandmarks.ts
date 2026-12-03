@@ -307,12 +307,12 @@ export function buildDalmatiaHarborsAndWalls(
     const dummy = new THREE.Object3D();
     const wallTone = new THREE.Color();
     const roofTone = new THREE.Color();
-    const wallSwatches = [0xe3dbca, 0xd8ceba, 0xcec2ad, 0xd6c3a8, 0xc7beae];
-    const roofSwatches = [0xa8553a, 0x964a32, 0xb26448, 0x8c4430];
+    const wallSwatches = [0xeae2d1, 0xe1d5be, 0xd8cab2, 0xe4d2b4, 0xd3c8b6];
+    const roofSwatches = [0xc25b38, 0xb25132, 0xcc6944, 0xa3482b];
 
     for (let i = 0; i < osmBlds.length; i += 1) {
       const b = osmBlds[i];
-      const h = Math.min(6.4, 2.3 + b.levels * 1.15);
+      const h = Math.min(5.6, 2.2 + b.levels * 1.0);
       // Orient pitched ridge along the longer building footprint axis
       const wideX = b.widthM >= b.depthM;
       const ridgeYaw = wideX ? b.yawRad : b.yawRad + Math.PI * 0.5;
@@ -458,6 +458,13 @@ export function buildDalmatiaHarborsAndWalls(
     quayCoping.position.set(5.45, 2.24, 0);
     harbor.add(quayCoping);
 
+    // Solid Old Town stone embankment backing the waterfront houses so zero walls hover over water
+    const townTerrace = new THREE.Mesh(boxGeo, stoneMidMat);
+    townTerrace.scale.set(36, 2.35, 104);
+    townTerrace.position.set(-26, 1.05, 0);
+    townTerrace.receiveShadow = !isSw;
+    harbor.add(townTerrace);
+
     // Harbor stone steps descending cleanly into the water
     for (let s = 0; s < 3; s += 1) {
       const step = new THREE.Mesh(boxGeo, s === 2 ? wetStoneMat : stoneMat);
@@ -574,24 +581,24 @@ export function buildDalmatiaHarborsAndWalls(
       const hz =
         port.hubId === 'croatia-kornati'
           ? -10 + h * 18
-          : -40 + h * (80 / Math.max(1, numHouses - 1)) + (rng() - 0.5) * 2.0;
+          : -41 + h * (82 / Math.max(1, numHouses - 1)) + (rng() - 0.5) * 1.8;
       const hx =
         port.hubId === 'croatia-kornati'
           ? -14 - h * 4
-          : -14.5 - (h % 3) * 7.2 - rng() * 3.5;
-      const w = 6.0 + rng() * 3.4; // along Z
-      const d = 4.8 + rng() * 2.4; // along X
-      const ht = port.hubId === 'croatia-kornati' ? 3.8 + h * 0.6 : 5.8 + (h % 3) * 1.9 + rng() * 1.8;
+          : -13.5 - (h % 3) * 7.8 - rng() * 2.5;
+      const w = 7.4 + rng() * 3.6; // broader street frontage along Z
+      const d = 6.2 + rng() * 2.6; // grounded depth along X
+      const ht = port.hubId === 'croatia-kornati' ? 3.5 + h * 0.5 : 4.2 + (h % 3) * 1.35 + rng() * 1.1;
 
       const houseMat = h % 2 === 0 ? stoneMat : stoneMidMat;
       const house = new THREE.Mesh(boxGeo, houseMat);
       house.scale.set(d, ht, w);
-      house.position.set(hx, ht * 0.5 + 1.8, hz);
+      house.position.set(hx, ht * 0.5 + 1.9, hz);
       house.castShadow = !isSw;
       house.receiveShadow = !isSw;
       harbor.add(house);
 
-      const roofH = Math.min(2.2, Math.max(1.1, d * 0.34));
+      const roofH = Math.min(2.6, Math.max(1.35, d * 0.36));
       const roof = new THREE.Mesh(
         pitchedRoofGeo,
         port.hubId === 'croatia-kornati'
@@ -601,67 +608,70 @@ export function buildDalmatiaHarborsAndWalls(
             : terracottaMat,
       );
       roof.rotation.y = Math.PI * 0.5; // Ridge runs parallel to the harbor waterfront (Z axis)
-      roof.scale.set(w * 1.08, roofH, d * 1.12);
-      roof.position.set(hx, ht + 1.78, hz);
+      roof.scale.set(w * 1.10, roofH, d * 1.14);
+      roof.position.set(hx, ht + 1.88, hz);
       roof.castShadow = !isSw;
       harbor.add(roof);
 
-      // Stone chimney + paired seaward windows & Dalmatian green shutters
+      // Stone chimney + paired seaward windows & Dalmatian green shutters across facade stories
       const chimney = new THREE.Mesh(boxGeo, stoneMat);
       chimney.scale.set(0.45, 0.95, 0.45);
-      chimney.position.set(hx - d * 0.18, ht + 1.78 + roofH * 0.72, hz + w * 0.25);
+      chimney.position.set(hx - d * 0.18, ht + 1.88 + roofH * 0.72, hz + w * 0.25);
       nearDetails.add(chimney);
 
-      for (const wzOff of [-w * 0.24, w * 0.24]) {
-        const win = new THREE.Mesh(boxGeo, windowMat);
-        win.scale.set(0.14, 1.25, 0.88);
-        win.position.set(hx + d * 0.5 + 0.02, ht * 0.65 + 1.8, hz + wzOff);
-        nearDetails.add(win);
+      const winRows = ht > 5.2 ? [0.44, 0.76] : [0.62];
+      for (const wr of winRows) {
+        for (const wzOff of [-w * 0.26, 0, w * 0.26]) {
+          const win = new THREE.Mesh(boxGeo, windowMat);
+          win.scale.set(0.14, 1.15, 0.84);
+          win.position.set(hx + d * 0.5 + 0.02, ht * wr + 1.9, hz + wzOff);
+          nearDetails.add(win);
 
-        const shutter = new THREE.Mesh(boxGeo, shutterMat);
-        shutter.scale.set(0.14, 1.25, 0.42);
-        shutter.position.set(hx + d * 0.5 + 0.04, ht * 0.65 + 1.8, hz + wzOff + 0.66);
-        nearDetails.add(shutter);
+          const shutter = new THREE.Mesh(boxGeo, shutterMat);
+          shutter.scale.set(0.14, 1.15, 0.38);
+          shutter.position.set(hx + d * 0.5 + 0.04, ht * wr + 1.9, hz + wzOff + 0.62);
+          nearDetails.add(shutter);
+        }
       }
     }
 
-    // D. Refined Venetian / Dalmatian Campanile Bell Tower (never oversized or giant red-cone toy tower)
+    // D. Refined Venetian / Dalmatian Campanile Bell Tower (~21m historic proportions matching waterfront townhouses)
     if (port.hubId !== 'croatia-kornati') {
       const cx = -28;
       const cz = -18;
       const baseTier = new THREE.Mesh(boxGeo, stoneMidMat);
-      baseTier.scale.set(4.2, 6.0, 4.2);
-      baseTier.position.set(cx, 4.8, cz);
+      baseTier.scale.set(3.8, 4.4, 3.8);
+      baseTier.position.set(cx, 4.0, cz);
       harbor.add(baseTier);
 
       const shaft = new THREE.Mesh(boxGeo, stoneMat);
-      shaft.scale.set(3.5, 14.5, 3.5);
-      shaft.position.set(cx, 15.0, cz);
+      shaft.scale.set(3.1, 9.6, 3.1);
+      shaft.position.set(cx, 11.0, cz);
       shaft.castShadow = !isSw;
       harbor.add(shaft);
 
       // Recessed arched belfry loggia level
       const belfryCore = new THREE.Mesh(boxGeo, windowMat);
-      belfryCore.scale.set(2.4, 3.2, 2.4);
-      belfryCore.position.set(cx, 23.6, cz);
+      belfryCore.scale.set(2.1, 2.5, 2.1);
+      belfryCore.position.set(cx, 17.0, cz);
       harbor.add(belfryCore);
-      for (const sx of [-1.25, 1.25]) {
-        for (const sz of [-1.25, 1.25]) {
+      for (const sx of [-1.05, 1.05]) {
+        for (const sz of [-1.05, 1.05]) {
           const pier = new THREE.Mesh(boxGeo, stoneMat);
-          pier.scale.set(0.65, 3.4, 0.65);
-          pier.position.set(cx + sx, 23.6, cz + sz);
+          pier.scale.set(0.55, 2.7, 0.55);
+          pier.position.set(cx + sx, 17.0, cz + sz);
           harbor.add(pier);
         }
       }
 
       const cornice = new THREE.Mesh(boxGeo, stoneMat);
-      cornice.scale.set(3.9, 0.65, 3.9);
-      cornice.position.set(cx, 25.5, cz);
+      cornice.scale.set(3.5, 0.55, 3.5);
+      cornice.position.set(cx, 18.6, cz);
       harbor.add(cornice);
 
       const spire = new THREE.Mesh(octConeGeo, stoneMidMat);
-      spire.scale.set(1.75, 5.2, 1.75);
-      spire.position.set(cx, 28.4, cz);
+      spire.scale.set(1.5, 3.8, 1.5);
+      spire.position.set(cx, 20.8, cz);
       harbor.add(spire);
     }
 

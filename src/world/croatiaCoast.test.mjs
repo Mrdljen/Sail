@@ -32,6 +32,23 @@ test('the land mask distinguishes the Croatian mainland, an island, and Adriatic
   assert.equal(croatiaContainsLand(16.65, 43.17), true, 'the interior of Hvar is land');
   assert.equal(croatiaContainsLand(14.5, 44.2), false, 'the west Adriatic approach is water');
   assert.equal(croatiaContainsLand(10, 44), false, 'points outside the Croatian region stay water');
+
+  // Sibenik surrounding area out to Zirje
+  assert.equal(croatiaContainsLand(15.891, 43.7365), true, 'Sibenik Old Town is land');
+  assert.equal(croatiaContainsLand(15.880, 43.7330), false, 'Sibenik Bay is open water');
+  assert.equal(croatiaContainsLand(15.862, 43.7248), false, 'Kanal sv. Ante channel is navigable water');
+  assert.equal(croatiaContainsLand(15.8548, 43.7211), true, 'St. Nicholas Fortress islet is land');
+  assert.equal(croatiaContainsLand(15.8475, 43.7235), true, 'Jadrija cape is land');
+  assert.equal(croatiaContainsLand(15.886, 43.725), true, 'Mandalina peninsula is land');
+  assert.equal(croatiaContainsLand(15.796, 43.729), true, 'Prvic island is land');
+  assert.equal(croatiaContainsLand(15.7975, 43.7235), false, 'Prvic Luka bay is water');
+  assert.equal(croatiaContainsLand(15.842, 43.688), true, 'Zlarin island is land');
+  assert.equal(croatiaContainsLand(15.765, 43.720), true, 'Tijat island is land');
+  assert.equal(croatiaContainsLand(15.756, 43.696), true, 'Zmajan island is land');
+  assert.equal(croatiaContainsLand(15.702, 43.694), true, 'Kaprije island is land');
+  assert.equal(croatiaContainsLand(15.656, 43.695), true, 'Kakan island is land');
+  assert.equal(croatiaContainsLand(15.675, 43.648), true, 'Zirje island is land');
+  assert.equal(croatiaContainsLand(15.913, 43.673), true, 'Krapanj island is land');
 });
 
 test('route coordinates round-trip to the two geographic endpoints', () => {
