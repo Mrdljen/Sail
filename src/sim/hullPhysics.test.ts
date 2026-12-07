@@ -165,8 +165,8 @@ test('Step waves: upwind bow slamming slows head-to-sea speed, downwind surfing 
   // Full solver speed response
   const base = createInitialSimulationState('elan-19');
   base.simRealism = 1.0;
-  const flatUpwind = solveFoilAndManeuver({ ...base, weather: { ...base.weather, waveHeightM: 0.3 } }, -50, 22, 0);
-  const roughUpwind = solveFoilAndManeuver({ ...base, weather: { ...base.weather, waveHeightM: 3.1 } }, -50, 22, 0);
+  const flatUpwind = solveFoilAndManeuver({ ...base, mainsheetPct: 75, jibsheetPct: 75, weather: { ...base.weather, waveHeightM: 0.3 } }, -50, 22, 0);
+  const roughUpwind = solveFoilAndManeuver({ ...base, mainsheetPct: 75, jibsheetPct: 75, weather: { ...base.weather, waveHeightM: 3.1 } }, -50, 22, 0);
   assert.ok(roughUpwind.waveSlamDragN > 0);
   assert.ok(roughUpwind.targetSpeedKts < flatUpwind.targetSpeedKts, 'Head-sea slamming reduces steady upwind speed');
 

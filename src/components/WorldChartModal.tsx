@@ -8,7 +8,12 @@ import {
   MONTH_NAMES,
 } from '../sim/worldHubs';
 import { BOAT_ORDER, BOAT_SPECS } from '../sim/boats';
-import { CROATIA_COAST_DATA, getCroatiaCoastBounds, isCroatiaPassage } from '../world/croatiaCoast.js';
+import {
+  ADRIATIC_NEIGHBOR_POLYGONS,
+  CROATIA_COAST_DATA,
+  getCroatiaCoastBounds,
+  isCroatiaPassage,
+} from '../world/croatiaCoast.js';
 import type { BoatId, WorldHub } from '../types/sailing';
 
 interface WorldChartModalProps {
@@ -55,7 +60,41 @@ function croatiaDetailPath(): string {
   ).join('');
 }
 
+function adriaticNeighborPath(): string {
+  return (ADRIATIC_NEIGHBOR_POLYGONS ?? []).flatMap((polygon) =>
+    polygon.map((ring) => {
+      const points = ring.map(([lon, lat]) => projectCroatiaDetail(lon, lat));
+      return `M${points.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join('L')}Z`;
+    }),
+  ).join('');
+}
+
+const ITALY_ADRIATIC_RING: Array<[number, number]> = [
+  [12.1, 45.8],
+  [12.35, 45.45],
+  [12.3, 44.8],
+  [12.6, 44.05],
+  [13.52, 43.62],
+  [13.9, 42.9],
+  [14.22, 42.45],
+  [15.1, 42.0],
+  [16.18, 41.88],
+  [16.0, 41.45],
+  [17.4, 40.9],
+  [18.52, 40.15],
+  [18.1, 39.8],
+  [11.4, 39.8],
+  [11.4, 45.8],
+];
+
+function adriaticItalyPath(): string {
+  const points = ITALY_ADRIATIC_RING.map(([lon, lat]) => projectCroatiaDetail(lon, lat));
+  return `M${points.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join('L')}Z`;
+}
+
 const CROATIA_DETAIL_PATH = croatiaDetailPath();
+const ADRIATIC_NEIGHBOR_PATH = adriaticNeighborPath();
+const ADRIATIC_ITALY_PATH = adriaticItalyPath();
 const routeNetworkFor = (hub: WorldHub) => hub.routeNetwork ?? 'trade-wind';
 
 export function WorldChartModal({
@@ -200,8 +239,8 @@ export function WorldChartModal({
                   <path d="M90,45 L250,40 L295,85 L240,145 L210,185 L252,202 L235,212 L195,180 L165,135 L105,95 Z" />
                   {/* South America */}
                   <path d="M255,215 L318,225 L345,260 L325,315 L292,375 L276,372 L272,300 L252,250 Z" />
-                  {/* Europe */}
-                  <path d="M415,52 L505,42 L530,85 L495,118 L430,115 L412,92 Z" />
+                  {/* Europe (Atlantic coast, Iberian, Italian & Balkan peninsulas) */}
+                  <path d="M415,52 L505,42 L530,85 L495,118 L480,105 L476,122 L465,102 L442,115 L412,92 Z" />
                   {/* Africa */}
                   <path d="M405,126 L495,128 L538,175 L525,250 L492,302 L470,295 L452,215 L408,185 Z" />
                   {/* Asia */}
@@ -337,11 +376,13 @@ export function WorldChartModal({
               </svg>
               <div className="absolute bottom-3 right-3 w-64 overflow-hidden rounded-lg border border-sky-800/80 bg-slate-950/95 shadow-xl">
                 <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-sky-200">
-                  Croatian Adriatic · 7 Dalmatian Ports
+                  Croatian Adriatic · 8 Dalmatian Ports
                 </div>
                 <svg viewBox="0 0 240 150" className="block w-full" role="img" aria-label="Croatian coast and islands">
                   <rect width="240" height="150" fill="#0b3448" />
-                  <path d={CROATIA_DETAIL_PATH} fill="#65765b" fillRule="evenodd" />
+                  <path d={ADRIATIC_ITALY_PATH} fill="#3f4d45" stroke="#2d3b34" strokeWidth="0.4" />
+                  <path d={ADRIATIC_NEIGHBOR_PATH} fill="#4b5a4b" fillRule="evenodd" stroke="#364437" strokeWidth="0.4" />
+                  <path d={CROATIA_DETAIL_PATH} fill="#718566" fillRule="evenodd" stroke="#96aa87" strokeWidth="0.35" />
                   {croatiaHubs.map((hub) => {
                     const { x, y } = projectCroatiaDetail(hub.lon, hub.lat);
                     const selected = hub.id === selectedStop.id;

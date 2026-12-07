@@ -9,6 +9,10 @@ export class SailingAudioEngine {
   private sailGain: GainNode | null = null;
   private heelFilter: BiquadFilterNode | null = null;
   private heelGain: GainNode | null = null;
+  private engineOsc: OscillatorNode | null = null;
+  private engineSubOsc: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
+  private engineGain: GainNode | null = null;
   private muted = false;
   private started = false;
   private lastWinchSoundTime = Number.NEGATIVE_INFINITY;
@@ -122,6 +126,30 @@ export class SailingAudioEngine {
       heelGain.connect(master);
       heelSource.start();
 
+      // Auxiliary engine voice (outboard buzz or inboard diesel rumble)
+      const engineFilter = ctx.createBiquadFilter();
+      engineFilter.type = 'lowpass';
+      engineFilter.frequency.value = 180;
+      engineFilter.Q.value = 1.4;
+
+      const engineGain = ctx.createGain();
+      engineGain.gain.value = 0;
+
+      const engineOsc = ctx.createOscillator();
+      engineOsc.type = 'sawtooth';
+      engineOsc.frequency.value = 34;
+
+      const engineSubOsc = ctx.createOscillator();
+      engineSubOsc.type = 'triangle';
+      engineSubOsc.frequency.value = 17;
+
+      engineOsc.connect(engineFilter);
+      engineSubOsc.connect(engineFilter);
+      engineFilter.connect(engineGain);
+      engineGain.connect(master);
+      engineOsc.start();
+      engineSubOsc.start();
+
       this.windFilter = windFilter;
       this.windGain = windGain;
       this.waveFilter = waveFilter;
@@ -130,6 +158,10 @@ export class SailingAudioEngine {
       this.sailGain = sailGain;
       this.heelFilter = heelFilter;
       this.heelGain = heelGain;
+      this.engineOsc = engineOsc;
+      this.engineSubOsc = engineSubOsc;
+      this.engineFilter = engineFilter;
+      this.engineGain = engineGain;
       this.started = true;
     } catch {
       // AudioContext unavailable in headless/sandbox environments
@@ -171,6 +203,33 @@ export class SailingAudioEngine {
     const heelLoad = Math.max(0, Math.min(1, (Math.abs(heelDeg) - 10) / 18));
     this.heelFilter.frequency.setTargetAtTime(105 + heelLoad * 55, now, 0.22);
     this.heelGain.gain.setTargetAtTime(heelLoad * (0.018 + windNorm * 0.025), now, 0.3);
+  }
+
+  public updateEngineAudio(
+    running: boolean,
+    rpm: number,
+    maxRpm: number,
+    engineType: 'outboard' | 'inboard',
+    paused: boolean,
+  ): void {
+    if (!this.ctx || !this.engineOsc || !this.engineSubOsc || !this.engineFilter || !this.engineGain) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!running || paused || this.muted || rpm <= 0) {
+      this.engineGain.gain.setTargetAtTime(0, now, 0.09);
+      return;
+    }
+
+    const rpmNorm = Math.max(0, Math.min(1, rpm / Math.max(1000, maxRpm)));
+    const baseHz = engineType === 'outboard' ? 30 + rpmNorm * 62 : 21 + rpmNorm * 36;
+    const cutoffHz = engineType === 'outboard' ? 160 + rpmNorm * 280 : 105 + rpmNorm * 165;
+    const level = (engineType === 'outboard' ? 0.042 : 0.052) + rpmNorm * 0.045;
+
+    this.engineOsc.frequency.setTargetAtTime(baseHz, now, 0.08);
+    this.engineSubOsc.frequency.setTargetAtTime(baseHz * 0.5, now, 0.08);
+    this.engineFilter.frequency.setTargetAtTime(cutoffHz, now, 0.1);
+    this.engineGain.gain.setTargetAtTime(level, now, 0.12);
   }
 
   public playSwitchClick(): void {

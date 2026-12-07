@@ -10,20 +10,26 @@ import {
   applySparePartRepair,
   buyChandleryItem,
   clamp,
+  computeApparentWind,
   createInitialSimulationState,
   deployOrRaiseAnchor,
   migrateSaveState,
   normalizeAngle180,
   resetVesselCfg,
   resolveDistressRecovery,
+  setAuxiliaryThrottle,
+  setManualWeatherWind,
   settlePassageCompletion,
   simulateWatchSleep,
   stepSimulation,
   stepSimulationWithAccumulator,
   switchOrPurchaseBoat,
+  toggleAuxiliaryEngine,
+  toggleMainsail,
   topUpLockerForPassage,
   updateVesselCfg,
 } from './sim/physics';
+import { KTS_TO_MS, solveFoilAndManeuver } from './sim/foilPhysics';
 import type { OceanFrameStats, OceanQualityPreference } from './sim/oceanConfig';
 import { BOAT_SPECS, EXTERIOR_MODELS } from './sim/boats';
 import { HANDCRAFTED_HUBS } from './sim/worldHubs';
@@ -134,15 +140,28 @@ function loadInitialState(): SimulationState {
     const windParam = params.get('wind');
     if (windParam !== null && !Number.isNaN(Number(windParam))) {
       const kts = Math.max(0, Math.min(45, Number(windParam)));
-      const waveHeightM = kts <= 1 ? 0.1 : Math.min(4.2, Math.max(0.25, kts * 0.08));
+      state = setManualWeatherWind(state, { trueWindSpeedKts: kts, manualWindHold: true });
+      const initAw = computeApparentWind(
+        state.headingDeg,
+        kts <= 1 ? 0 : state.boatSpeedKts,
+        state.weather.trueWindDirDeg,
+        kts,
+      );
+      const solved = solveFoilAndManeuver(state, initAw.awaDeg, initAw.awsKts, 0);
+      const spec = BOAT_SPECS[state.boatId];
+      const nextKts = kts <= 1 ? 0 : Math.min(spec.hullSpeedKts * 0.92, solved.targetSpeedKts);
       state = {
         ...state,
-        heelDeg: kts <= 1 ? 0 : state.heelDeg,
-        weather: {
-          ...state.weather,
-          trueWindSpeedKts: kts,
-          waveHeightM,
-        },
+        boatSpeedKts: nextKts,
+        sogKts: nextKts,
+        surgeVelMs: nextKts * KTS_TO_MS,
+        heelDeg: kts <= 1 ? 0 : solved.targetHeelDeg * 0.85,
+        apparentWindAngleDeg: initAw.awaDeg,
+        apparentWindSpeedKts: initAw.awsKts,
+        pointOfSail: solved.pointOfSail,
+        sailLiftN: solved.sailLiftN,
+        sailDragN: solved.sailDragN,
+        isLuffing: solved.isLuffing,
       };
     }
   }
@@ -290,6 +309,20 @@ export default function App() {
     commitSim(deployOrRaiseAnchor(simRef.current));
   }, [commitSim]);
 
+  const handleToggleEngine = useCallback(() => {
+    audioRef.current?.ensureStarted();
+    audioRef.current?.playSwitchClick();
+    commitSim(toggleAuxiliaryEngine(simRef.current));
+  }, [commitSim]);
+
+  const handleSetEngineThrottle = useCallback(
+    (throttlePct: number) => {
+      audioRef.current?.ensureStarted();
+      commitSim(setAuxiliaryThrottle(simRef.current, throttlePct));
+    },
+    [commitSim],
+  );
+
   const handleSetAutopilot = useCallback(
     (mode: AutopilotMode) => {
       audioRef.current?.playSwitchClick();
@@ -368,6 +401,9 @@ export default function App() {
             lastLogEntry: !prev.staysailDeployed ? 'Cutter staysail hoisted.' : 'Cutter staysail furled.',
           });
           break;
+        case 'toggle-engine':
+          handleToggleEngine();
+          break;
         case 'steer-port-5':
           audioRef.current?.playSwitchClick();
           commitSim({
@@ -408,7 +444,7 @@ export default function App() {
           break;
       }
     },
-    [commitSim, handleCycleReef, handleSelectCabinStation, handleSetAutopilot, handleToggleAnchor, handleToggleElectrical],
+    [commitSim, handleCycleReef, handleSelectCabinStation, handleSetAutopilot, handleToggleAnchor, handleToggleElectrical, handleToggleEngine],
   );
 
   const handleInteract3DRef = useRef(handleInteract3D);
@@ -438,21 +474,40 @@ export default function App() {
       onOceanStats: (stats) => {
         setOceanStats(stats);
       },
+      getFreeCamInput: () => {
+        const keys = keysPressedRef.current;
+        let forward = 0;
+        let right = 0;
+        let up = 0;
+        if (keys.has('KeyW') || keys.has('ArrowUp')) forward += 1;
+        if (keys.has('KeyS') || keys.has('ArrowDown')) forward -= 1;
+        if (keys.has('KeyD') || keys.has('ArrowRight')) right += 1;
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) right -= 1;
+        if (keys.has('Space') || keys.has('KeyE')) up += 1;
+        if (keys.has('KeyC') || keys.has('ControlLeft') || keys.has('KeyQ')) up -= 1;
+        const boost = keys.has('ShiftLeft') || keys.has('ShiftRight');
+        return { forward, right, up, boost };
+      },
       onTickSimulation: (dt) => {
         const keys = keysPressedRef.current;
-        let rudderInput: number = virtualSteerRef.current;
-        if (keys.has('KeyA') || keys.has('ArrowLeft')) rudderInput -= 1;
-        if (keys.has('KeyD') || keys.has('ArrowRight')) rudderInput += 1;
+        const inFreeCam = cameraModeRef.current === 'free-fly';
+        let rudderInput: number = inFreeCam ? 0 : virtualSteerRef.current;
+        if (!inFreeCam) {
+          if (keys.has('KeyA') || keys.has('ArrowLeft')) rudderInput -= 1;
+          if (keys.has('KeyD') || keys.has('ArrowRight')) rudderInput += 1;
+        }
         rudderInput = clamp(rudderInput, -1, 1);
 
         let next = stepSimulationWithAccumulator(simRef.current, physAccumRef, dt, { rudderInput });
 
-        // Continuous sheet trimming via Q / E
-        if (keys.has('KeyQ')) {
-          next = { ...next, mainsheetPct: clamp(next.mainsheetPct - 35 * dt, 5, 100) };
-        }
-        if (keys.has('KeyE')) {
-          next = { ...next, mainsheetPct: clamp(next.mainsheetPct + 35 * dt, 5, 100) };
+        // Continuous sheet trimming via Q / E (disabled while flying free camera)
+        if (!inFreeCam) {
+          if (keys.has('KeyQ')) {
+            next = { ...next, mainsheetPct: clamp(next.mainsheetPct - 35 * dt, 5, 100) };
+          }
+          if (keys.has('KeyE')) {
+            next = { ...next, mainsheetPct: clamp(next.mainsheetPct + 35 * dt, 5, 100) };
+          }
         }
 
         simRef.current = next;
@@ -464,6 +519,14 @@ export default function App() {
           paused,
           next.heelDeg,
           next.isLuffing,
+        );
+        const engineSpec = BOAT_SPECS[next.boatId].engine;
+        audio.updateEngineAudio(
+          Boolean(next.engine?.running),
+          next.engine?.rpm ?? 0,
+          engineSpec.maxRpm,
+          engineSpec.type,
+          paused,
         );
         const isCroatia = isCroatiaPassage(next.passage.fromHubId, next.passage.toHubId);
         const distEdgeNm = Math.min(
@@ -535,13 +598,26 @@ export default function App() {
               ? 'first-person-helm'
               : prev === 'first-person-helm'
                 ? 'first-person-cabin'
-                : 'third-person',
+                : prev === 'first-person-cabin'
+                  ? 'free-fly'
+                  : 'third-person',
           );
         } else if (e.code === 'KeyH') {
           setDockCollapsed((prev) => !prev);
         } else if (e.code === 'KeyR') {
           handleCycleReef();
+        } else if (e.code === 'KeyX') {
+          handleToggleEngine();
+        } else if (e.code === 'BracketRight') {
+          const curPct = simRef.current.engine?.throttlePct ?? 0;
+          handleSetEngineThrottle(clamp(curPct + 25, -100, 100));
+        } else if (e.code === 'BracketLeft') {
+          const curPct = simRef.current.engine?.throttlePct ?? 0;
+          handleSetEngineThrottle(clamp(curPct - 25, -100, 100));
         }
+      }
+      if (e.code === 'Space' && cameraModeRef.current === 'free-fly') {
+        e.preventDefault();
       }
 
       keysPressedRef.current.add(e.code);
@@ -567,7 +643,7 @@ export default function App() {
       window.removeEventListener('blur', releaseAllKeys);
       document.removeEventListener('visibilitychange', releaseAllKeys);
     };
-  }, [chandleryOpen, handleCycleReef, handleStart, worldChartOpen]);
+  }, [chandleryOpen, handleCycleReef, handleSetEngineThrottle, handleStart, handleToggleEngine, worldChartOpen]);
 
   const handleLaunchPassage = useCallback(
     (from: WorldHub, to: WorldHub) => {
@@ -696,6 +772,10 @@ export default function App() {
             audioRef.current?.playWinchRatchet();
             commitSim({ ...simRef.current, jibsheetPct: clamp(pct, 5, 100) });
           }}
+          onToggleMainsail={() => {
+            audioRef.current?.playWinchRatchet();
+            commitSim(toggleMainsail(simRef.current));
+          }}
           onToggleJib={() => {
             audioRef.current?.playWinchRatchet();
             const prev = simRef.current;
@@ -717,6 +797,9 @@ export default function App() {
           onSetAutopilot={handleSetAutopilot}
           onSetTimeCompression={(spd) => {
             commitSim({ ...simRef.current, timeCompression: spd });
+          }}
+          onSetManualWind={(patch) => {
+            commitSim(setManualWeatherWind(simRef.current, patch));
           }}
           onSleepWatch={(hours) => {
             const { state } = simulateWatchSleep(simRef.current, hours);
@@ -745,6 +828,8 @@ export default function App() {
             });
           }}
           onToggleElectrical={handleToggleElectrical}
+          onToggleEngine={handleToggleEngine}
+          onSetEngineThrottle={handleSetEngineThrottle}
           onToggleAnchor={handleToggleAnchor}
           onSetRodeLength={(meters) => {
             const prev = simRef.current;

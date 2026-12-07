@@ -1,7 +1,7 @@
 export type BoatId = 'elan-19' | 'folkboat-25' | 'contessa-32' | 'rustler-36' | 'hallberg-42';
 export type ExteriorModelId = 'j80-hq' | 'j80-lite' | 'sergei-hq' | 'sergei-lite';
 
-export type CameraViewMode = 'third-person' | 'first-person-helm' | 'first-person-cabin';
+export type CameraViewMode = 'third-person' | 'first-person-helm' | 'first-person-cabin' | 'free-fly';
 export type CabinStation = 'companionway' | 'salon' | 'nav-station';
 
 export type GameScreenState = 'title' | 'playing' | 'paused' | 'gameover';
@@ -106,6 +106,30 @@ export interface ReefPointSpec {
   staysailCeHeightM: number; // geometric staysail CE height above waterline (m) — "guess"
 }
 
+export type EngineType = 'outboard' | 'inboard';
+
+export interface EngineSpec {
+  type: EngineType;
+  name: string;
+  fuelLabel: 'Petrol' | 'Diesel';
+  maxPowerHp: number;
+  maxThrustN: number;
+  idleRpm: number;
+  maxRpm: number;
+  fuelBurnMaxLph: number;
+  alternatorMaxWatts: number;
+}
+
+export interface EngineState {
+  running: boolean;
+  throttlePct: number; // -100 (Full Reverse) .. 0 (Neutral) .. +100 (Full Ahead)
+  rpm: number;
+  thrustN: number;
+  fuelBurnLph: number;
+  alternatorWatts: number;
+  propSpinRad: number;
+}
+
 export interface BoatSpec {
   id: BoatId;
   exteriorModelId: ExteriorModelId;
@@ -135,6 +159,7 @@ export interface BoatSpec {
   hasWindvane: boolean;
   hasStaysail: boolean;
   hasHardDodger: boolean;
+  engine: EngineSpec;
   description: string;
   delftHull: DelftHullParams;
   gzCurve: GzCurveParams;
@@ -252,6 +277,7 @@ export interface WeatherState {
   timeOfDayHours: number; // 0 - 24
   squallTriggered: boolean;
   squallCleared: boolean;
+  manualWindHold?: boolean;
   forecastText: string;
 }
 
@@ -336,6 +362,7 @@ export interface SimulationState {
   sailDragN: number;
   mainsheetPct: number; // 0 (eased/luffing) to 100 (strapped)
   jibsheetPct: number; // 0 to 100
+  mainDeployed: boolean;
   jibDeployed: boolean;
   staysailDeployed: boolean;
   reefLevel: ReefLevel;
@@ -345,6 +372,7 @@ export interface SimulationState {
   autopilotMode: AutopilotMode;
   autopilotTargetDeg: number; // heading for compass or AWA for windvane
   timeCompression: 1 | 10 | 60;
+  engine: EngineState;
   electrical: ElectricalState;
   wear: BoatWearState;
   inventory: InventoryState;

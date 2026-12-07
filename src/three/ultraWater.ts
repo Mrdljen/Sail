@@ -156,7 +156,7 @@ function bakeFoamTarget(
   return rt;
 }
 
-const CASCADE_LENGTHS: [number, number, number, number] = [600, 85, 12, 2.1];
+const CASCADE_LENGTHS: [number, number, number, number] = [190, 46, 10.5, 2.0];
 const G = 9.81;
 const SIGMA_RHO = 7.4e-5;
 const LOOP = 300;
@@ -387,19 +387,19 @@ class UltraOceanSim {
   public readonly params: SimStateParams = {
     windSpeed: 9,
     windDirection: 20,
-    fetchKm: 120,
+    fetchKm: 34,
     spreadBlend: 0.85,
-    windSwell: 0.25,
+    windSwell: 0.22,
     gamma: 3.3,
     shortWavesFade: 0.04,
     capillaryFade: 0.08,
     waveScale: 0.9,
-    swellScale: 0.65,
-    swellWindSpeed: 7,
+    swellScale: 0.55,
+    swellWindSpeed: 6,
     swellDirection: 38,
-    swellFetchKm: 900,
+    swellFetchKm: 240,
     swellSwell: 1.0,
-    choppiness: 0.8,
+    choppiness: 0.72,
     foamRecovery: 0.68,
   };
   public displacement: THREE.Texture[];
@@ -641,10 +641,10 @@ class UltraOceanSim {
   }
 }
 
-const HIGH_CAMERA = 60;
+const HIGH_CAMERA = 90;
 const INNER = 1;
-const OUTER = 1400;
-const SKIRT = 1750;
+const OUTER = 22000;
+const SKIRT = 26000;
 
 function buildPolarGrid(angular: number): THREE.BufferGeometry {
   const q = 1 + (2 * Math.PI) / angular;
@@ -718,7 +718,7 @@ vec3 fftChopDisplacement(vec2 xz, vec3 lod) {
 void main() {
   vec2 local = position.xz;
   float r = length(local);
-  float scale = r > ${OUTER.toFixed(1)} ? 1.0 : uGridScale;
+  float scale = mix(uGridScale, 1.0, smoothstep(8800.0, 20240.0, r));
   vec2 worldBase = cameraPosition.xz + local * scale;
   vec2 xz = worldBase + uOffset;
   vec2 wpWind = vec2(
@@ -728,9 +728,9 @@ void main() {
 
   // Macro displacement locked 1:1 to SPECTRAL_FIELD (swell world-frame + wind-sea boat-centered)
   float distHull = length(worldBase);
-  float farAtten = 1.0 - smoothstep(260.0, 960.0, distHull) * 0.78;
-  float chopAtten = 1.0 - smoothstep(95.0, 380.0, distHull) * 0.72;
-  float waveScale = clamp(uWaveHeight, 0.25, 3.6) * 0.48 * farAtten;
+  float farAtten = 1.0 - smoothstep(320.0, 1400.0, distHull) * 0.78;
+  float chopAtten = 1.0 - smoothstep(120.0, 460.0, distHull) * 0.72;
+  float waveScale = clamp(uWaveHeight, 0.05, 3.6) * 0.44 * farAtten;
 
   vec3 dispMacro = vec3(0.0);
   vec3 tx = vec3(1.0, 0.0, 0.0);
@@ -949,19 +949,20 @@ void main() {
   s3.xy *= sl3; s3.zw *= sl3 * sl3;
 
   // Dynamic Kelvin V-wake ripple & foam trailing aft of stern (+z in hull local coords)
-  float speedFactor = smoothstep(0.5, 6.2, uBoatSpeed);
+  float speedFactor = smoothstep(0.6, 6.5, uBoatSpeed);
   float wakeDist = bPos.z - uBoatHull.x * 0.38;
+  float maxWakeLen = clamp(uBoatHull.x * (1.4 + uBoatSpeed * 0.25), 6.0, 26.0);
   float wakeFoam = 0.0;
   vec2 wakeSlope = vec2(0.0);
-  if (speedFactor > 0.01 && wakeDist > 0.0 && wakeDist < 42.0) {
-    float wakeHalf = uBoatHull.y * 0.32 + wakeDist * 0.35;
+  if (speedFactor > 0.01 && wakeDist > 0.0 && wakeDist < maxWakeLen) {
+    float wakeHalf = uBoatHull.y * 0.28 + wakeDist * 0.32;
     float edgeDist = abs(abs(bPos.x) - wakeHalf);
-    float armBand = exp(-(edgeDist * edgeDist) / 0.85);
-    float centerBand = exp(-(bPos.x * bPos.x) / (0.65 + wakeDist * 0.14));
-    float fadeAft = (1.0 - smoothstep(4.0, 42.0, wakeDist)) * speedFactor;
-    float chevron = sin(wakeDist * 2.4 - uTime * (1.8 + uBoatSpeed * 0.55) - abs(bPos.x) * 1.4);
-    wakeFoam = clamp((armBand * 0.72 + centerBand * 0.58) * fadeAft * (0.65 + 0.35 * chevron), 0.0, 0.85);
-    wakeSlope = vec2(sign(bPos.x) * armBand, -0.35 * centerBand) * chevron * fadeAft * 0.24;
+    float armBand = exp(-(edgeDist * edgeDist) / 0.65);
+    float centerBand = exp(-(bPos.x * bPos.x) / (0.45 + wakeDist * 0.11));
+    float fadeAft = (1.0 - smoothstep(maxWakeLen * 0.18, maxWakeLen, wakeDist)) * speedFactor;
+    float chevron = sin(wakeDist * 2.1 - uTime * (0.95 + uBoatSpeed * 0.26) - abs(bPos.x) * 1.4);
+    wakeFoam = clamp((armBand * 0.62 + centerBand * 0.48) * fadeAft * (0.65 + 0.35 * chevron), 0.0, 0.72);
+    wakeSlope = vec2(sign(bPos.x) * armBand, -0.30 * centerBand) * chevron * fadeAft * 0.18;
   }
 
   vec2 slope = vMacroSlope + s0.xy * 0.25 + s1.xy * 0.55 + s2.xy + s3.xy + wakeSlope;
@@ -1255,8 +1256,8 @@ export class UltraWaterOcean {
     );
     u.uWindSeaGain.value = env.windSea.windSeaGain;
 
-    // Keep inner polar grid at full <0.5 m vertex resolution around the boat for all normal views
-    u.uGridScale.value = Math.max(1.0, Math.min(2.6, Math.abs(camera.position.y) / 14));
+    // Keep inner polar grid at full <0.5 m vertex resolution around the boat while supporting high aerial cams
+    u.uGridScale.value = Math.max(1.0, Math.min(4.5, Math.abs(camera.position.y) / 14));
 
     const coarse =
       Math.abs(camera.position.y) >

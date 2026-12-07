@@ -71,25 +71,45 @@ class RemoteCogReader:
         self.pixel_scale = None  # (scale_x, scale_y)
         self._load_header()
 
+    _conn_pool = {}
+
     def _fetch_range(self, start: int, length: int) -> bytes:
-        req = urllib.request.Request(
-            self.url,
-            headers={"Range": f"bytes={start}-{start + length - 1}"},
-        )
+        import http.client
+        import urllib.parse
+
+        parsed = urllib.parse.urlsplit(self.url)
+        host = parsed.netloc
+        path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+        headers = {
+            "Range": f"bytes={start}-{start + length - 1}",
+            "Connection": "keep-alive",
+        }
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    return resp.read()
-            except urllib.error.HTTPError as e:
-                if e.code == 404:
+                conn = RemoteCogReader._conn_pool.get(host)
+                if conn is None:
+                    conn = http.client.HTTPSConnection(host, timeout=30)
+                    RemoteCogReader._conn_pool[host] = conn
+                conn.request("GET", path, headers=headers)
+                resp = conn.getresponse()
+                body = resp.read()
+                if resp.status == 404:
                     raise FileNotFoundError(self.url)
-                if attempt == 2:
-                    raise
-                time.sleep(0.5 * (attempt + 1))
+                if resp.status not in (200, 206):
+                    raise RuntimeError(f"HTTP {resp.status} for {self.url}")
+                return body
+            except FileNotFoundError:
+                raise
             except Exception:
+                old = RemoteCogReader._conn_pool.pop(host, None)
+                if old is not None:
+                    try:
+                        old.close()
+                    except Exception:
+                        pass
                 if attempt == 2:
                     raise
-                time.sleep(0.5 * (attempt + 1))
+                time.sleep(0.3 * (attempt + 1))
         return b""
 
     def _load_header(self):
@@ -192,7 +212,13 @@ class RemoteCogReader:
             return None
         key = (tx, ty)
         if key in self.tile_cache:
-            return self.tile_cache[key]
+            # Refresh LRU position
+            val = self.tile_cache.pop(key)
+            self.tile_cache[key] = val
+            return val
+        cap = 160 if self.bits == 8 else 24
+        while len(self.tile_cache) >= cap:
+            self.tile_cache.pop(next(iter(self.tile_cache)))
         tiles_across = (self.width + self.tile_w - 1) // self.tile_w
         tile_idx = ty * tiles_across + tx
         if tile_idx < 0 or tile_idx >= len(self.tile_offsets):
@@ -207,28 +233,26 @@ class RemoteCogReader:
 
         if self.bits == 32 and self.sample_format == 3 and self.predictor == 3:
             # Floating-point horizontal differencing + byte transposition
-            row_bytes = self.tile_w * 4
-            out = bytearray(self.tile_w * self.tile_h * 4)
             tw = self.tile_w
-            for r in range(self.tile_h):
+            th = self.tile_h
+            row_bytes = tw * 4
+            out = bytearray(tw * th * 4)
+            tw2 = tw * 2
+            tw3 = tw * 3
+            for r in range(th):
                 rstart = r * row_bytes
                 row = bytearray(raw[rstart : rstart + row_bytes])
+                acc = row[0]
                 for i in range(1, row_bytes):
-                    row[i] = (row[i] + row[i - 1]) & 0xFF
-                # Re-interleave 4 byte planes (big-endian float32 inside TIFF predictor 3)
-                # Note: GDAL/Copernicus stores MSB first across byte planes in little-endian files too -> unpack('>f')
+                    acc = (acc + row[i]) & 0xFF
+                    row[i] = acc
                 dstart = r * row_bytes
-                for k in range(tw):
-                    b0 = row[k]
-                    b1 = row[tw + k]
-                    b2 = row[tw * 2 + k]
-                    b3 = row[tw * 3 + k]
-                    pos = dstart + k * 4
-                    out[pos] = b0
-                    out[pos + 1] = b1
-                    out[pos + 2] = b2
-                    out[pos + 3] = b3
-            vals = struct.unpack(f">{self.tile_w * self.tile_h}f", out)
+                dend = dstart + row_bytes
+                out[dstart:dend:4] = row[0:tw]
+                out[dstart + 1 : dend : 4] = row[tw:tw2]
+                out[dstart + 2 : dend : 4] = row[tw2:tw3]
+                out[dstart + 3 : dend : 4] = row[tw3:row_bytes]
+            vals = struct.unpack(f">{tw * th}f", out)
             self.tile_cache[key] = vals
             return vals
         elif self.bits == 8:
@@ -236,8 +260,10 @@ class RemoteCogReader:
                 arr = bytearray(raw)
                 for r in range(self.tile_h):
                     base = r * self.tile_w
+                    acc = arr[base]
                     for i in range(1, self.tile_w):
-                        arr[base + i] = (arr[base + i] + arr[base + i - 1]) & 0xFF
+                        acc = (acc + arr[base + i]) & 0xFF
+                        arr[base + i] = acc
                 vals = bytes(arr)
             else:
                 vals = raw

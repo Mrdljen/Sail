@@ -436,17 +436,57 @@ export function solveFoilAndManeuver(
     extraCd: wearFactors.sailExtraCd,
   };
 
-  const mainArea = cfg.sailAreaM2 * reefGeom.mainAreaFrac;
+  const mainAreaRaw = state.mainDeployed === false ? 0 : cfg.sailAreaM2 * reefGeom.mainAreaFrac;
   const rawJibArea = state.jibDeployed ? cfg.jibAreaM2 * reefGeom.jibAreaFrac : 0;
   const rawStaysailArea =
     spec.hasStaysail && state.staysailDeployed
       ? (cfg.staysailAreaM2 ?? 0) * reefGeom.staysailAreaFrac
       : 0;
+
+  // Aerodynamic luffing & head-to-wind stall coupling:
+  // Over-easing sheets past tillerOptimalSheet collapses camber (Cl) & drawing area while adding flutter Cd.
+  // Inner head-to-wind cone (< ~26° AWA, or in-irons) collapses attached airflow unless Arcade ghost drive is active.
+  const optSheetNorm = tillerOptimalSheet(absAwa);
+  const mainEaseLuff = clamp(
+    (optSheetNorm - mainSheetNorm - TILLER_LUFF_TRIM_DEADBAND) / 0.36,
+    0,
+    1,
+  );
+  const jibEaseLuff = clamp(
+    (optSheetNorm - jibSheetNorm - TILLER_LUFF_TRIM_DEADBAND) / 0.36,
+    0,
+    1,
+  );
+  const innerNoGoCutoffDeg = Math.min(
+    SAIL_TUNING.noGoHeadToWindBandDeg,
+    effectiveNoGo * 0.68,
+  );
+  const headToWindCollapse = profile.inIronsGhostDrive
+    ? 0
+    : maneuverState === 'in-irons'
+      ? 1.0
+      : clamp((innerNoGoCutoffDeg - absAwa) / 10, 0, 1);
+
+  const mainCollapse = Math.max(mainEaseLuff, headToWindCollapse);
+  const jibCollapse = Math.max(jibEaseLuff, headToWindCollapse);
+
+  const mainArea = mainAreaRaw * (1 - SAIL_TUNING.overEaseLuffAreaCollapse * mainCollapse);
   const bothForesails = rawJibArea > 0 && rawStaysailArea > 0;
-  const jibArea = rawJibArea;
-  const staysailArea = bothForesails
-    ? rawStaysailArea * SAIL_TUNING.cutterDualForesailEfficiency
-    : rawStaysailArea;
+  const jibArea = rawJibArea * (1 - SAIL_TUNING.overEaseLuffAreaCollapse * jibCollapse);
+  const staysailArea =
+    (bothForesails
+      ? rawStaysailArea * SAIL_TUNING.cutterDualForesailEfficiency
+      : rawStaysailArea) *
+    (1 - SAIL_TUNING.overEaseLuffAreaCollapse * jibCollapse);
+
+  const mainWearMod = {
+    clMult: sailWearMod.clMult * (1 - SAIL_TUNING.overEaseLuffLiftCollapse * mainCollapse),
+    extraCd: sailWearMod.extraCd + SAIL_TUNING.overEaseLuffExtraCd * mainCollapse,
+  };
+  const jibWearMod = {
+    clMult: sailWearMod.clMult * (1 - SAIL_TUNING.overEaseLuffLiftCollapse * jibCollapse),
+    extraCd: sailWearMod.extraCd + SAIL_TUNING.overEaseLuffExtraCd * jibCollapse,
+  };
 
   const mainCeM = reefGeom.mainCeHeightM;
   const jibCeM = reefGeom.jibCeHeightM;
@@ -463,7 +503,7 @@ export function solveFoilAndManeuver(
       qInfVesselY,
       boomAngleDeg,
       phiRad,
-      sailWearMod,
+      mainWearMod,
     );
     const jibRes = evalSailInVesselFrame(
       jibArea,
@@ -473,7 +513,7 @@ export function solveFoilAndManeuver(
       qInfVesselY,
       jibAngleDeg,
       phiRad,
-      sailWearMod,
+      jibWearMod,
     );
     const staysailRes = evalSailInVesselFrame(
       staysailArea,
@@ -483,7 +523,7 @@ export function solveFoilAndManeuver(
       qInfVesselY,
       staysailAngleDeg,
       phiRad,
-      sailWearMod,
+      jibWearMod,
     );
 
     let drive = mainRes.fDriveN + jibRes.fDriveN + staysailRes.fDriveN;
@@ -492,10 +532,10 @@ export function solveFoilAndManeuver(
     const lift = mainRes.liftMagN + jibRes.liftMagN + staysailRes.liftMagN;
     const drag = mainRes.totalDragN + jibRes.totalDragN + staysailRes.totalDragN;
 
-    if (absAwa < effectiveNoGo && profile.inIronsGhostDrive) {
-      drive = Math.max(drive, qAir * mainArea * SAIL_TUNING.arcadeInIronsDriveCoeff);
-    } else if (profile.inIronsGhostDrive) {
-      drive = Math.max(drive, qAir * mainArea * SAIL_TUNING.arcadeMinForwardCoeff);
+    if (absAwa < effectiveNoGo && profile.inIronsGhostDrive && mainAreaRaw > 0) {
+      drive = Math.max(drive, qAir * mainAreaRaw * SAIL_TUNING.arcadeInIronsDriveCoeff);
+    } else if (profile.inIronsGhostDrive && mainAreaRaw > 0) {
+      drive = Math.max(drive, qAir * mainAreaRaw * SAIL_TUNING.arcadeMinForwardCoeff);
     }
 
     const totalLatArmNm =

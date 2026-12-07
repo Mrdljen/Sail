@@ -21,6 +21,7 @@ export type InteractiveAction =
   | 'steer-port-5'
   | 'steer-stbd-5'
   | 'toggle-staysail'
+  | 'toggle-engine'
   | 'walk-cabin-companionway'
   | 'walk-cabin-salon'
   | 'walk-cabin-nav';
@@ -51,6 +52,11 @@ export interface BuiltBoat {
   cabinLampMat: THREE.MeshStandardMaterial;
   vhfScreenMat: THREE.MeshStandardMaterial;
   windvaneBtnMat: THREE.MeshStandardMaterial;
+  engineStatusMat: THREE.MeshStandardMaterial;
+  propSpinPivot: THREE.Group;
+  throttleLeverPivot: THREE.Group;
+  outboardPivot: THREE.Group | null;
+  outboardLegPivot: THREE.Group | null;
   anchorGroup: THREE.Group;
   anchorChainLine: THREE.Line;
   breakerMeshes: Record<string, THREE.Mesh>;
@@ -1097,6 +1103,212 @@ export function buildSailboatModel(
   vaneGroup.add(windvanePaddle);
   registerInteractive(windvanePaddle, 'toggle-windvane', 'Windvane Self-Steering Clutch');
 
+  // Auxiliary Propulsion 3D Assembly: Starboard Transom Outboard (small cruisers) OR Underwater Inboard Prop + Exhaust
+  const engineStatusMat = new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    emissive: 0x10b981,
+    emissiveIntensity: 0.05,
+    roughness: 0.25,
+  });
+  const outboardCowlMat = new THREE.MeshStandardMaterial({
+    color: 0x151e29,
+    roughness: 0.28,
+    metalness: 0.42,
+  });
+  const outboardStripeMat = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    roughness: 0.35,
+    metalness: 0.2,
+  });
+  const knobRedMat = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    roughness: 0.3,
+    metalness: 0.15,
+  });
+  disposables.push(engineStatusMat, outboardCowlMat, outboardStripeMat, knobRedMat);
+
+  const propSpinPivot = new THREE.Group();
+  const buildPropeller = (radius: number, material: THREE.Material) => {
+    const hubGeo = new THREE.ConeGeometry(radius * 0.24, radius * 0.65, 10);
+    hubGeo.rotateX(Math.PI / 2);
+    const bladeGeo = new THREE.BoxGeometry(radius * 0.26, radius * 0.88, radius * 0.05);
+    disposables.push(hubGeo, bladeGeo);
+    const hub = new THREE.Mesh(hubGeo, material);
+    propSpinPivot.add(hub);
+    for (let b = 0; b < 3; b++) {
+      const bladeWrap = new THREE.Group();
+      bladeWrap.rotation.z = (b * Math.PI * 2) / 3;
+      const blade = new THREE.Mesh(bladeGeo, material);
+      blade.position.y = radius * 0.48;
+      blade.rotation.y = 0.48;
+      bladeWrap.add(blade);
+      propSpinPivot.add(bladeWrap);
+    }
+  };
+
+  let outboardPivot: THREE.Group | null = null;
+  let outboardLegPivot: THREE.Group | null = null;
+
+  if (spec.engine.type === 'outboard') {
+    const outboardMountLocal = rawToLocal(
+      meta.shipFamily === 'j80' ? -0.34 : -68.0,
+      meta.shipFamily === 'j80' ? -0.18 : 140.0,
+      meta.shipFamily === 'j80' ? -3.14 : -795.0,
+    );
+    const outboardGroup = new THREE.Group();
+    outboardGroup.position.copy(outboardMountLocal);
+    exteriorRiggingGroup.add(outboardGroup);
+
+    const clampGeo = new THREE.BoxGeometry(0.11 * scaleFactor, 0.13 * scaleFactor, 0.12 * scaleFactor);
+    disposables.push(clampGeo);
+    const bracketClamp = new THREE.Mesh(clampGeo, stainlessMat);
+    bracketClamp.position.set(0, -0.02 * scaleFactor, 0.02 * scaleFactor);
+    outboardGroup.add(bracketClamp);
+
+    outboardPivot = new THREE.Group();
+    outboardPivot.position.set(0, 0.02 * scaleFactor, 0.11 * scaleFactor);
+    outboardGroup.add(outboardPivot);
+
+    outboardLegPivot = new THREE.Group();
+    outboardLegPivot.rotation.x = 0.34; // Tilted slightly clear until started
+    outboardPivot.add(outboardLegPivot);
+
+    // Lower unit shaft + anti-cavitation plate + torpedo gearcase + skeg
+    const shaftLen = 0.62 * scaleFactor;
+    const shaftGeo = new THREE.BoxGeometry(0.036 * scaleFactor, shaftLen, 0.085 * scaleFactor);
+    const cavPlateGeo = new THREE.BoxGeometry(0.11 * scaleFactor, 0.014 * scaleFactor, 0.15 * scaleFactor);
+    const torpedoGeo = new THREE.CylinderGeometry(0.034 * scaleFactor, 0.024 * scaleFactor, 0.18 * scaleFactor, 10);
+    torpedoGeo.rotateX(Math.PI / 2);
+    const skegGeo = new THREE.BoxGeometry(0.014 * scaleFactor, 0.10 * scaleFactor, 0.09 * scaleFactor);
+    // Cowling powerhead + top cap + red racing stripe + tiller arm
+    const cowlLowerGeo = new THREE.BoxGeometry(0.19 * scaleFactor, 0.075 * scaleFactor, 0.25 * scaleFactor);
+    const cowlUpperGeo = new THREE.BoxGeometry(0.18 * scaleFactor, 0.175 * scaleFactor, 0.24 * scaleFactor);
+    const cowlCapGeo = new THREE.BoxGeometry(0.15 * scaleFactor, 0.035 * scaleFactor, 0.20 * scaleFactor);
+    const stripeGeo = new THREE.BoxGeometry(0.186 * scaleFactor, 0.024 * scaleFactor, 0.245 * scaleFactor);
+    const obTillerGeo = new THREE.CylinderGeometry(0.014 * scaleFactor, 0.018 * scaleFactor, 0.38 * scaleFactor, 8);
+    obTillerGeo.rotateX(Math.PI / 2);
+    disposables.push(
+      shaftGeo,
+      cavPlateGeo,
+      torpedoGeo,
+      skegGeo,
+      cowlLowerGeo,
+      cowlUpperGeo,
+      cowlCapGeo,
+      stripeGeo,
+      obTillerGeo,
+    );
+
+    const shaft = new THREE.Mesh(shaftGeo, outboardCowlMat);
+    shaft.position.set(0, -shaftLen * 0.5, 0.02 * scaleFactor);
+    const cavPlate = new THREE.Mesh(cavPlateGeo, outboardCowlMat);
+    cavPlate.position.set(0, -shaftLen + 0.08 * scaleFactor, 0.03 * scaleFactor);
+    const torpedo = new THREE.Mesh(torpedoGeo, outboardCowlMat);
+    torpedo.position.set(0, -shaftLen + 0.01 * scaleFactor, 0.04 * scaleFactor);
+    const skeg = new THREE.Mesh(skegGeo, outboardCowlMat);
+    skeg.position.set(0, -shaftLen - 0.055 * scaleFactor, 0.03 * scaleFactor);
+
+    const cowlLower = new THREE.Mesh(cowlLowerGeo, podDarkMat);
+    cowlLower.position.set(0, 0.04 * scaleFactor, 0.04 * scaleFactor);
+    const cowlUpper = new THREE.Mesh(cowlUpperGeo, outboardCowlMat);
+    cowlUpper.position.set(0, 0.165 * scaleFactor, 0.04 * scaleFactor);
+    const cowlCap = new THREE.Mesh(cowlCapGeo, outboardCowlMat);
+    cowlCap.position.set(0, 0.265 * scaleFactor, 0.035 * scaleFactor);
+    const stripe = new THREE.Mesh(stripeGeo, outboardStripeMat);
+    stripe.position.set(0, 0.18 * scaleFactor, 0.04 * scaleFactor);
+
+    const obTiller = new THREE.Mesh(obTillerGeo, podDarkMat);
+    obTiller.position.set(-0.04 * scaleFactor, 0.08 * scaleFactor, -0.22 * scaleFactor);
+    obTiller.rotation.x = -0.24;
+
+    propSpinPivot.position.set(0, -shaftLen + 0.01 * scaleFactor, 0.135 * scaleFactor);
+    buildPropeller(0.105 * scaleFactor, stainlessMat);
+
+    outboardLegPivot.add(
+      shaft,
+      cavPlate,
+      torpedo,
+      skeg,
+      cowlLower,
+      cowlUpper,
+      cowlCap,
+      stripe,
+      obTiller,
+      propSpinPivot,
+    );
+    registerInteractive(outboardGroup, 'toggle-engine', `${spec.engine.name} (Click to Start/Stop)`);
+  } else {
+    // Inboard Diesel: underwater bronze shaft strut + 3-blade bronze propeller + transom exhaust port
+    const inboardPropZ = rudderPosLocal.z - 0.52 * scaleFactor;
+    const inboardPropY = -0.42 * scaleFactor;
+
+    const strutGeo = new THREE.BoxGeometry(0.032 * scaleFactor, 0.34 * scaleFactor, 0.11 * scaleFactor);
+    const shaftGeo = new THREE.CylinderGeometry(0.022 * scaleFactor, 0.022 * scaleFactor, 0.68 * scaleFactor, 10);
+    shaftGeo.rotateX(Math.PI / 2 - 0.18);
+    const exhaustBezelGeo = new THREE.CylinderGeometry(0.038 * scaleFactor, 0.038 * scaleFactor, 0.03 * scaleFactor, 12);
+    exhaustBezelGeo.rotateX(Math.PI / 2);
+    disposables.push(strutGeo, shaftGeo, exhaustBezelGeo);
+
+    const strut = new THREE.Mesh(strutGeo, brassMat);
+    strut.position.set(0, inboardPropY + 0.16 * scaleFactor, inboardPropZ - 0.08 * scaleFactor);
+    const propShaft = new THREE.Mesh(shaftGeo, stainlessMat);
+    propShaft.position.set(0, inboardPropY + 0.06 * scaleFactor, inboardPropZ - 0.32 * scaleFactor);
+    propSpinPivot.position.set(0, inboardPropY, inboardPropZ);
+    buildPropeller(0.16 * scaleFactor, brassMat);
+
+    const exhaustLocal = rawToLocal(
+      meta.shipFamily === 'j80' ? -0.44 : -92.0,
+      meta.shipFamily === 'j80' ? -0.54 : 52.0,
+      meta.shipFamily === 'j80' ? -3.14 : -795.0,
+    );
+    const exhaustPort = new THREE.Mesh(exhaustBezelGeo, podDarkMat);
+    exhaustPort.position.copy(exhaustLocal);
+
+    exteriorRiggingGroup.add(strut, propShaft, propSpinPivot, exhaustPort);
+  }
+
+  // Cockpit Morse Single-Lever Engine Throttle & Status Bezel (interactive on all boats)
+  const throttleGroup = new THREE.Group();
+  if (spec.hasWheel) {
+    throttleGroup.position.set(
+      0.16 * scaleFactor,
+      wheelHubLocal.y - 0.06 * scaleFactor,
+      wheelHubLocal.z - 0.14 * scaleFactor,
+    );
+  } else {
+    throttleGroup.position.set(
+      B * 0.28,
+      cockpitCenterLocal.y + 0.15 * scaleFactor,
+      cockpitCenterLocal.z + 0.06 * scaleFactor,
+    );
+  }
+  exteriorRiggingGroup.add(throttleGroup);
+
+  const thPlateGeo = new THREE.BoxGeometry(0.055 * scaleFactor, 0.12 * scaleFactor, 0.14 * scaleFactor);
+  const thBootGeo = new THREE.CylinderGeometry(0.022 * scaleFactor, 0.028 * scaleFactor, 0.028 * scaleFactor, 10);
+  thBootGeo.rotateZ(Math.PI / 2);
+  const thArmGeo = new THREE.CylinderGeometry(0.011 * scaleFactor, 0.013 * scaleFactor, 0.14 * scaleFactor, 8);
+  const thKnobGeo = new THREE.SphereGeometry(0.026 * scaleFactor, 10, 8);
+  const thLedGeo = new THREE.SphereGeometry(0.013 * scaleFactor, 8, 6);
+  disposables.push(thPlateGeo, thBootGeo, thArmGeo, thKnobGeo, thLedGeo);
+
+  const thPlate = new THREE.Mesh(thPlateGeo, stainlessMat);
+  const thBoot = new THREE.Mesh(thBootGeo, podDarkMat);
+  thBoot.position.set(0.028 * scaleFactor, 0.01 * scaleFactor, 0);
+  const thLed = new THREE.Mesh(thLedGeo, engineStatusMat);
+  thLed.position.set(0.03 * scaleFactor, 0.045 * scaleFactor, -0.045 * scaleFactor);
+
+  const throttleLeverPivot = new THREE.Group();
+  throttleLeverPivot.position.set(0.04 * scaleFactor, 0.01 * scaleFactor, 0);
+  const thArm = new THREE.Mesh(thArmGeo, stainlessMat);
+  thArm.position.set(0, 0.07 * scaleFactor, 0);
+  const thKnob = new THREE.Mesh(thKnobGeo, knobRedMat);
+  thKnob.position.set(0, 0.145 * scaleFactor, 0);
+  throttleLeverPivot.add(thArm, thKnob);
+
+  throttleGroup.add(thPlate, thBoot, thLed, throttleLeverPivot);
+  registerInteractive(throttleGroup, 'toggle-engine', `${spec.engine.name} Throttle (Click to Start/Stop)`);
+
   // Bow Anchor & Rode Line tucked cleanly on bow stemhead
   const anchorGroup = new THREE.Group();
   const shankGeo = new THREE.BoxGeometry(0.035 * scaleFactor, 0.035 * scaleFactor, 0.26 * scaleFactor);
@@ -1169,6 +1381,11 @@ export function buildSailboatModel(
     cabinLampMat,
     vhfScreenMat,
     windvaneBtnMat,
+    engineStatusMat,
+    propSpinPivot,
+    throttleLeverPivot,
+    outboardPivot,
+    outboardLegPivot,
     anchorGroup,
     anchorChainLine,
     breakerMeshes,
@@ -1244,14 +1461,20 @@ export function syncBoatVisuals(
   const luffFlutter = state.isLuffing ? Math.sin(elapsedSec * 18) * 0.09 : 0;
   boat.boomPivot.rotation.y = boomRad + luffFlutter;
 
-  const reefScaleY = state.reefLevel === 0 ? 1.0 : state.reefLevel === 1 ? 0.73 : 0.48;
-  boat.mainsailMesh.scale.set(
-    boomSide * (0.7 + (1 - state.mainsheetPct / 100) * 0.65),
-    reefScaleY,
-    1.0,
-  );
+  const mainUp = state.mainDeployed ?? true;
+  boat.mainsailMesh.visible = mainUp;
+  if (mainUp) {
+    const reefScaleY = state.reefLevel === 0 ? 1.0 : state.reefLevel === 1 ? 0.73 : 0.48;
+    boat.mainsailMesh.scale.set(
+      boomSide * (0.7 + (1 - state.mainsheetPct / 100) * 0.65),
+      reefScaleY,
+      1.0,
+    );
+  }
 
   boat.telltales.forEach((tt, idx) => {
+    tt.visible = mainUp;
+    if (!mainUp) return;
     tt.rotation.y = state.isLuffing
       ? Math.sin(elapsedSec * 22 + idx * 1.4) * 0.65
       : Math.sin(elapsedSec * 4.5 + idx) * 0.06;
@@ -1294,6 +1517,20 @@ export function syncBoatVisuals(
   boat.windvaneBtnMat.emissiveIntensity =
     state.autopilotMode === 'windvane' ? 1.4 : state.autopilotMode === 'compass' ? 0.65 : 0.15;
   boat.windvaneBtnMat.emissive.setHex(state.autopilotMode === 'compass' ? 0xf59e0b : 0x10b981);
+
+  const engine = state.engine;
+  boat.propSpinPivot.rotation.z = engine?.propSpinRad ?? 0;
+  boat.throttleLeverPivot.rotation.x = -((engine?.throttlePct ?? 0) / 100) * 0.65;
+  if (boat.outboardPivot) {
+    boat.outboardPivot.rotation.y = rudRad * 0.68;
+  }
+  if (boat.outboardLegPivot) {
+    const targetTilt = engine?.running ? 0 : 0.34;
+    boat.outboardLegPivot.rotation.x += (targetTilt - boat.outboardLegPivot.rotation.x) * 0.18;
+  }
+  const inGear = Math.abs(engine?.throttlePct ?? 0) >= 4;
+  boat.engineStatusMat.emissiveIntensity = engine?.running ? (inGear ? 1.8 : 1.0) : 0.05;
+  boat.engineStatusMat.emissive.setHex(engine?.running ? (inGear ? 0x10b981 : 0xf59e0b) : 0x475569);
 
   Object.entries(boat.breakerMeshes).forEach(([key, mesh]) => {
     const isOn = Boolean(state.electrical[key as keyof typeof state.electrical]);

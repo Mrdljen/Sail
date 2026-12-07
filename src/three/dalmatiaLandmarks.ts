@@ -100,12 +100,13 @@ export interface DalmatiaExtras {
   beaches: CroatiaSceneBeach[];
   textures?: ProceduralTextureSet;
   isSoftwareGl?: boolean;
+  trueScale?: boolean;
 }
 
 /**
  * Builds Dalmatian harbors, authentic textured stone Riva promenades with tidal waterline bands,
  * harbor steps, marina pontoons, stern-to moored yachts (`yaw = PI`), OSM-placed coastal townhouses
- * with true pitched terracotta roofs, pebble beaches, suhozidi walls, and 7 Adriatic monuments.
+ * with true pitched terracotta roofs, pebble beaches, suhozidi walls, and 8 Adriatic monuments.
  */
 export function buildDalmatiaHarborsAndWalls(
   ports: CroatiaPortAnchor[],
@@ -118,6 +119,8 @@ export function buildDalmatiaHarborsAndWalls(
   const materials: THREE.Material[] = [];
   const lodDetails: THREE.Group[] = [];
   const isSw = extras?.isSoftwareGl ?? false;
+  const trueScale = extras?.trueScale ?? false;
+  const pScale = trueScale ? 3.5 : 1.0;
   const textures = extras?.textures;
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
@@ -312,14 +315,15 @@ export function buildDalmatiaHarborsAndWalls(
 
     for (let i = 0; i < osmBlds.length; i += 1) {
       const b = osmBlds[i];
-      const h = Math.min(5.6, 2.2 + b.levels * 1.0);
+      const h = trueScale ? Math.min(12.2, 2.8 + b.levels * 2.35) : Math.min(5.6, 2.2 + b.levels * 1.0);
       // Orient pitched ridge along the longer building footprint axis
       const wideX = b.widthM >= b.depthM;
       const ridgeYaw = wideX ? b.yawRad : b.yawRad + Math.PI * 0.5;
       const spanAlongRidge = wideX ? b.widthM : b.depthM;
       const spanAcrossRidge = wideX ? b.depthM : b.widthM;
+      const ySink = trueScale ? 0.6 : 0.35;
 
-      dummy.position.set(b.x, b.y + h * 0.5 - 0.35, b.z);
+      dummy.position.set(b.x, b.y + h * 0.5 - ySink, b.z);
       dummy.rotation.set(0, b.yawRad, 0);
       dummy.scale.set(b.widthM, h, b.depthM);
       dummy.updateMatrix();
@@ -327,8 +331,10 @@ export function buildDalmatiaHarborsAndWalls(
       wallTone.setHex(wallSwatches[i % wallSwatches.length]);
       bodyInst.setColorAt(i, wallTone);
 
-      const roofH = Math.min(1.65, Math.max(0.75, spanAcrossRidge * 0.32));
-      dummy.position.set(b.x, b.y + h - 0.37, b.z);
+      const roofH = trueScale
+        ? Math.min(2.9, Math.max(1.4, spanAcrossRidge * 0.25))
+        : Math.min(1.65, Math.max(0.75, spanAcrossRidge * 0.32));
+      dummy.position.set(b.x, b.y + h - ySink - 0.02, b.z);
       dummy.rotation.set(0, ridgeYaw, 0);
       dummy.scale.set(spanAlongRidge * 1.07, roofH, spanAcrossRidge * 1.09);
       dummy.updateMatrix();
@@ -367,14 +373,14 @@ export function buildDalmatiaHarborsAndWalls(
         const mx = (p.x1 + p.x2) * 0.5;
         const mz = (p.z1 + p.z2) * 0.5;
 
-        dummy.position.set(mx, 0.65, mz);
+        dummy.position.set(mx, trueScale ? 1.0 : 0.65, mz);
         dummy.rotation.set(0, ang, 0);
-        dummy.scale.set(len, 1.55, p.widthM);
+        dummy.scale.set(len, trueScale ? 2.4 : 1.55, p.widthM);
         dummy.updateMatrix();
         stonePierInst.setMatrixAt(i, dummy.matrix);
 
         dummy.position.set(mx, 0.05, mz);
-        dummy.scale.set(len + 0.12, 0.85, p.widthM + 0.14);
+        dummy.scale.set(len + 0.12, trueScale ? 1.2 : 0.85, p.widthM + 0.14);
         dummy.updateMatrix();
         wetSkirtInst.setMatrixAt(i, dummy.matrix);
       }
@@ -392,9 +398,9 @@ export function buildDalmatiaHarborsAndWalls(
         const p = pontoonSegs[i];
         const len = Math.max(4, Math.hypot(p.x2 - p.x1, p.z2 - p.z1));
         const ang = Math.atan2(-(p.z2 - p.z1), p.x2 - p.x1);
-        dummy.position.set((p.x1 + p.x2) * 0.5, 0.42, (p.z1 + p.z2) * 0.5);
+        dummy.position.set((p.x1 + p.x2) * 0.5, trueScale ? 0.45 : 0.42, (p.z1 + p.z2) * 0.5);
         dummy.rotation.set(0, ang, 0);
-        dummy.scale.set(len, 0.65, p.widthM);
+        dummy.scale.set(len, trueScale ? 0.9 : 0.65, p.widthM);
         dummy.updateMatrix();
         pontoonInst.setMatrixAt(i, dummy.matrix);
       }
@@ -412,9 +418,9 @@ export function buildDalmatiaHarborsAndWalls(
     const dummy = new THREE.Object3D();
     for (let i = 0; i < osmBeaches.length; i += 1) {
       const b = osmBeaches[i];
-      dummy.position.set(b.x, 0.14, b.z);
+      dummy.position.set(b.x, trueScale ? 0.14 : 0.14, b.z);
       dummy.rotation.set(0, b.yawRad, 0);
-      dummy.scale.set(b.lengthM * 0.5, 1.0, 3.8);
+      dummy.scale.set(b.lengthM * 0.5, trueScale ? 0.85 : 1.0, trueScale ? 5.8 : 3.8);
       dummy.updateMatrix();
       beachInst.setMatrixAt(i, dummy.matrix);
     }
@@ -424,13 +430,15 @@ export function buildDalmatiaHarborsAndWalls(
     group.add(beachInst);
   }
 
-  // 5. Authentic Dalmatian Ports along passage corridor (Stepped Riva + Wet Tidal Band + Townhouses + Yachts + Monuments)
+  // 5. Authentic Dalmatian Ports along passage corridor (Shoreline-grounded Stone Riva + Townhouses + Yachts + 8 Monuments)
+  const portWindowZ = trueScale ? 26000 : 3900;
+  const portPadX = trueScale ? 26000 : 2500;
   for (let pIdx = 0; pIdx < ports.length; pIdx += 1) {
     const port = ports[pIdx];
     if (
-      Math.abs(port.shoreZ) > 3900 ||
-      port.shoreX < -2500 ||
-      port.shoreX > routeLengthM + 2500
+      Math.abs(port.shoreZ) > portWindowZ ||
+      port.shoreX < -portPadX ||
+      port.shoreX > routeLengthM + portPadX
     ) {
       continue;
     }
@@ -440,90 +448,98 @@ export function buildDalmatiaHarborsAndWalls(
     harbor.position.set(port.shoreX, 0, port.shoreZ);
     harbor.rotation.y = port.yawRad;
 
-    // A. Stepped pale limestone Riva promenade + dark wet tidal masonry apron (y = -0.3..0.48 m)
+    const townGroup = new THREE.Group();
+    townGroup.scale.setScalar(pScale);
+    harbor.add(townGroup);
+
+    // A. Compact shoreline-grounded pale limestone Riva promenade + wet tidal masonry apron tucked into shore curve
     const quayWetBase = new THREE.Mesh(boxGeo, wetStoneMat);
-    quayWetBase.scale.set(17.4, 1.0, 102.5);
-    quayWetBase.position.set(-2.4, -0.02, 0);
-    harbor.add(quayWetBase);
+    quayWetBase.scale.set(3.4, 0.72, 21.0);
+    quayWetBase.position.set(-1.2, -0.04, 0);
+    townGroup.add(quayWetBase);
 
     const quayMain = new THREE.Mesh(boxGeo, stoneMidMat);
-    quayMain.scale.set(17, 1.75, 102);
-    quayMain.position.set(-2.5, 1.25, 0);
+    quayMain.scale.set(3.2, 0.95, 20.5);
+    quayMain.position.set(-1.3, 0.48, 0);
     quayMain.castShadow = !isSw;
     quayMain.receiveShadow = !isSw;
-    harbor.add(quayMain);
+    townGroup.add(quayMain);
 
     const quayCoping = new THREE.Mesh(boxGeo, stoneMat);
-    quayCoping.scale.set(1.5, 0.34, 102.4);
-    quayCoping.position.set(5.45, 2.24, 0);
-    harbor.add(quayCoping);
+    quayCoping.scale.set(0.45, 0.16, 20.8);
+    quayCoping.position.set(0.25, 1.0, 0);
+    townGroup.add(quayCoping);
 
-    // Solid Old Town stone embankment backing the waterfront houses so zero walls hover over water
-    const townTerrace = new THREE.Mesh(boxGeo, stoneMidMat);
-    townTerrace.scale.set(36, 2.35, 104);
-    townTerrace.position.set(-26, 1.05, 0);
-    townTerrace.receiveShadow = !isSw;
-    harbor.add(townTerrace);
+    // Solid Old Town stone embankment backing the waterfront houses inside the terrain edge
+    if (port.hubId !== 'croatia-sibenik') {
+      const townTerrace = new THREE.Mesh(boxGeo, stoneMidMat);
+      townTerrace.scale.set(7.2, 1.05, 19.6);
+      townTerrace.position.set(-5.8, 0.42, 0);
+      townTerrace.receiveShadow = !isSw;
+      townGroup.add(townTerrace);
+    }
 
     // Harbor stone steps descending cleanly into the water
     for (let s = 0; s < 3; s += 1) {
       const step = new THREE.Mesh(boxGeo, s === 2 ? wetStoneMat : stoneMat);
-      step.scale.set(1.2, 0.45, 7.2);
-      step.position.set(6.5 + s * 0.85, 1.4 - s * 0.52, -32);
-      harbor.add(step);
+      step.scale.set(0.42, 0.24, 2.2);
+      step.position.set(0.65 + s * 0.34, 0.68 - s * 0.26, -7.8);
+      townGroup.add(step);
     }
 
-    // Breakwater mole with wet waterline masonry + timber fenders & floating marina finger pontoons
+    // Compact breakwater mole with wet waterline masonry + floating marina finger pontoon
     const moleWet = new THREE.Mesh(boxGeo, wetStoneMat);
-    moleWet.scale.set(32.3, 0.9, 7.9);
-    moleWet.position.set(16, 0.0, -46);
-    harbor.add(moleWet);
+    moleWet.scale.set(7.6, 0.6, 2.3);
+    moleWet.position.set(3.8, -0.02, -10.5);
+    townGroup.add(moleWet);
 
     const mole = new THREE.Mesh(boxGeo, stoneShadeMat);
-    mole.scale.set(32, 1.45, 7.6);
-    mole.position.set(16, 1.15, -46);
+    mole.scale.set(7.4, 0.78, 2.1);
+    mole.position.set(3.8, 0.52, -10.5);
     mole.castShadow = !isSw;
     mole.receiveShadow = !isSw;
-    harbor.add(mole);
+    townGroup.add(mole);
 
     const fingerPontoon = new THREE.Mesh(boxGeo, pontoonMat);
-    fingerPontoon.scale.set(24, 0.42, 3.0);
-    fingerPontoon.position.set(17, 0.42, 34);
-    harbor.add(fingerPontoon);
+    fingerPontoon.scale.set(6.0, 0.24, 1.0);
+    fingerPontoon.position.set(3.4, 0.24, 8.5);
+    townGroup.add(fingerPontoon);
 
-    // Close-range waterfront detail group toggled by distance LOD (< 760m)
+    // Close-range waterfront detail group toggled by distance LOD
     const nearDetails = new THREE.Group();
-    harbor.add(nearDetails);
+    townGroup.add(nearDetails);
     lodDetails.push(nearDetails);
 
     // Mooring bollards & harbor café umbrellas
-    for (let bz = -42; bz <= 42; bz += 8.5) {
+    for (let bz = -9.0; bz <= 9.0; bz += 3.6) {
       const bollard = new THREE.Mesh(bollardGeo, ironMat);
-      bollard.position.set(5.4, 2.68, bz);
+      bollard.scale.setScalar(0.44);
+      bollard.position.set(0.25, 1.24, bz);
       nearDetails.add(bollard);
     }
-    if (port.hubId !== 'croatia-kornati') {
-      for (const uz of [-22, -8, 6, 20]) {
+    if (port.hubId !== 'croatia-kornati' && port.hubId !== 'croatia-sibenik') {
+      for (const uz of [-6.0, -2.0, 2.0, 6.0]) {
         const pole = new THREE.Mesh(cylGeo, ironMat);
-        pole.scale.set(0.045, 2.4, 0.045);
-        pole.position.set(-1.8, 3.3, uz);
+        pole.scale.set(0.022, 1.1, 0.022);
+        pole.position.set(-1.3, 1.48, uz);
         nearDetails.add(pole);
 
-        const canopy = new THREE.Mesh(coneGeo, uz % 16 === 0 ? umbrellaMatA : umbrellaMatB);
-        canopy.scale.set(1.75, 0.55, 1.75);
-        canopy.position.set(-1.8, 4.55, uz);
+        const canopy = new THREE.Mesh(coneGeo, Math.round(uz) % 4 === 0 ? umbrellaMatA : umbrellaMatB);
+        canopy.scale.set(0.75, 0.26, 0.75);
+        canopy.position.set(-1.3, 2.08, uz);
         nearDetails.add(canopy);
       }
     }
 
-    // B. Stern-to moored yachts along the Riva
-    const berthOffsetsZ = [-26, -14, -2, 10, 22];
+    // B. Stern-to moored yachts scaled at true 1:1 size (~10m hull, 12.2m mast) when trueScale is active
+    const berthOffsetsZ = trueScale ? [-26, -15, -4, 7, 18, 29] : [-7.0, -3.5, 0, 3.5, 7.0];
     for (let b = 0; b < berthOffsetsZ.length; b += 1) {
       if (rng() < 0.14) continue;
       const bz = berthOffsetsZ[b];
       const yacht = new THREE.Group();
-      yacht.position.set(14.2, 0.15, bz);
+      yacht.position.set(trueScale ? 7.2 : 3.4, trueScale ? 0.12 : 0.08, bz);
       yacht.rotation.y = Math.PI;
+      yacht.scale.setScalar(trueScale ? 1.0 : 0.34);
 
       const hullMat = b % 3 === 1 ? boatHullNavyMat : boatHullWhiteMat;
       const hull = new THREE.Mesh(hullGeo, hullMat);
@@ -561,44 +577,39 @@ export function buildDalmatiaHarborsAndWalls(
 
       harbor.add(yacht);
 
-      for (const side of [-1.1, 1.1]) {
+      for (const side of [-0.36, 0.36]) {
         const line = new THREE.Mesh(lineGeo, ropeMat);
-        line.scale.set(1, 4.4, 1);
+        line.scale.set(0.45, 1.6, 0.45);
         line.rotation.z = Math.PI / 2 - 0.16;
-        line.position.set(7.4, 1.45, bz + side);
+        line.position.set(trueScale ? 0.55 : 1.25, 0.72, (trueScale ? bz / pScale : bz) + side);
         nearDetails.add(line);
       }
-      const rode = new THREE.Mesh(lineGeo, ropeMat);
-      rode.scale.set(1, 5.8, 1);
-      rode.rotation.z = -0.95;
-      rode.position.set(21.2, -0.7, bz);
-      nearDetails.add(rode);
     }
 
-    // C. Rule-based Dalmatian Old Town waterfront townhouses with pitched terracotta roofs, shutters & chimneys
-    const numHouses = port.hubId === 'croatia-kornati' ? 2 : 12;
+    // C. Dalmatian Old Town waterfront townhouses proportionally grounded on shore terrain
+    const numHouses = port.hubId === 'croatia-kornati' ? 2 : port.hubId === 'croatia-sibenik' ? 0 : 9;
     for (let h = 0; h < numHouses; h += 1) {
       const hz =
         port.hubId === 'croatia-kornati'
-          ? -10 + h * 18
-          : -41 + h * (82 / Math.max(1, numHouses - 1)) + (rng() - 0.5) * 1.8;
+          ? -3 + h * 5.5
+          : -8.6 + h * (17.2 / Math.max(1, numHouses - 1)) + (rng() - 0.5) * 0.5;
       const hx =
         port.hubId === 'croatia-kornati'
-          ? -14 - h * 4
-          : -13.5 - (h % 3) * 7.8 - rng() * 2.5;
-      const w = 7.4 + rng() * 3.6; // broader street frontage along Z
-      const d = 6.2 + rng() * 2.6; // grounded depth along X
-      const ht = port.hubId === 'croatia-kornati' ? 3.5 + h * 0.5 : 4.2 + (h % 3) * 1.35 + rng() * 1.1;
+          ? -4.5 - h * 1.4
+          : -3.6 - (h % 3) * 2.3 - rng() * 0.7;
+      const w = 2.0 + rng() * 0.9;
+      const d = 1.8 + rng() * 0.7;
+      const ht = port.hubId === 'croatia-kornati' ? 1.5 + h * 0.2 : 1.8 + (h % 3) * 0.5 + rng() * 0.4;
 
       const houseMat = h % 2 === 0 ? stoneMat : stoneMidMat;
       const house = new THREE.Mesh(boxGeo, houseMat);
       house.scale.set(d, ht, w);
-      house.position.set(hx, ht * 0.5 + 1.9, hz);
+      house.position.set(hx, ht * 0.5 + 0.85, hz);
       house.castShadow = !isSw;
       house.receiveShadow = !isSw;
-      harbor.add(house);
+      townGroup.add(house);
 
-      const roofH = Math.min(2.6, Math.max(1.35, d * 0.36));
+      const roofH = Math.min(0.95, Math.max(0.5, d * 0.36));
       const roof = new THREE.Mesh(
         pitchedRoofGeo,
         port.hubId === 'croatia-kornati'
@@ -607,211 +618,231 @@ export function buildDalmatiaHarborsAndWalls(
             ? terracottaDarkMat
             : terracottaMat,
       );
-      roof.rotation.y = Math.PI * 0.5; // Ridge runs parallel to the harbor waterfront (Z axis)
+      roof.rotation.y = Math.PI * 0.5;
       roof.scale.set(w * 1.10, roofH, d * 1.14);
-      roof.position.set(hx, ht + 1.88, hz);
+      roof.position.set(hx, ht + 0.84, hz);
       roof.castShadow = !isSw;
-      harbor.add(roof);
+      townGroup.add(roof);
 
-      // Stone chimney + paired seaward windows & Dalmatian green shutters across facade stories
       const chimney = new THREE.Mesh(boxGeo, stoneMat);
-      chimney.scale.set(0.45, 0.95, 0.45);
-      chimney.position.set(hx - d * 0.18, ht + 1.88 + roofH * 0.72, hz + w * 0.25);
+      chimney.scale.set(0.2, 0.4, 0.2);
+      chimney.position.set(hx - d * 0.18, ht + 0.84 + roofH * 0.72, hz + w * 0.25);
       nearDetails.add(chimney);
 
-      const winRows = ht > 5.2 ? [0.44, 0.76] : [0.62];
+      const winRows = ht > 2.2 ? [0.44, 0.76] : [0.62];
       for (const wr of winRows) {
         for (const wzOff of [-w * 0.26, 0, w * 0.26]) {
           const win = new THREE.Mesh(boxGeo, windowMat);
-          win.scale.set(0.14, 1.15, 0.84);
-          win.position.set(hx + d * 0.5 + 0.02, ht * wr + 1.9, hz + wzOff);
+          win.scale.set(0.06, 0.44, 0.32);
+          win.position.set(hx + d * 0.5 + 0.01, ht * wr + 0.85, hz + wzOff);
           nearDetails.add(win);
 
           const shutter = new THREE.Mesh(boxGeo, shutterMat);
-          shutter.scale.set(0.14, 1.15, 0.38);
-          shutter.position.set(hx + d * 0.5 + 0.04, ht * wr + 1.9, hz + wzOff + 0.62);
+          shutter.scale.set(0.06, 0.44, 0.15);
+          shutter.position.set(hx + d * 0.5 + 0.02, ht * wr + 0.85, hz + wzOff + 0.24);
           nearDetails.add(shutter);
         }
       }
     }
 
-    // D. Refined Venetian / Dalmatian Campanile Bell Tower (~21m historic proportions matching waterfront townhouses)
-    if (port.hubId !== 'croatia-kornati') {
-      const cx = -28;
-      const cz = -18;
+    // D. Refined Venetian / Dalmatian Campanile Bell Tower (~28m at 1:1 trueScale)
+    if (port.hubId !== 'croatia-kornati' && port.hubId !== 'croatia-sibenik') {
+      const cx = -7.6;
+      const cz = -4.6;
       const baseTier = new THREE.Mesh(boxGeo, stoneMidMat);
-      baseTier.scale.set(3.8, 4.4, 3.8);
-      baseTier.position.set(cx, 4.0, cz);
-      harbor.add(baseTier);
+      baseTier.scale.set(1.4, 1.6, 1.4);
+      baseTier.position.set(cx, 1.5, cz);
+      townGroup.add(baseTier);
 
       const shaft = new THREE.Mesh(boxGeo, stoneMat);
-      shaft.scale.set(3.1, 9.6, 3.1);
-      shaft.position.set(cx, 11.0, cz);
+      shaft.scale.set(1.15, 3.4, 1.15);
+      shaft.position.set(cx, 3.9, cz);
       shaft.castShadow = !isSw;
-      harbor.add(shaft);
+      townGroup.add(shaft);
 
-      // Recessed arched belfry loggia level
       const belfryCore = new THREE.Mesh(boxGeo, windowMat);
-      belfryCore.scale.set(2.1, 2.5, 2.1);
-      belfryCore.position.set(cx, 17.0, cz);
-      harbor.add(belfryCore);
-      for (const sx of [-1.05, 1.05]) {
-        for (const sz of [-1.05, 1.05]) {
+      belfryCore.scale.set(0.8, 0.9, 0.8);
+      belfryCore.position.set(cx, 6.0, cz);
+      townGroup.add(belfryCore);
+      for (const sx of [-0.4, 0.4]) {
+        for (const sz of [-0.4, 0.4]) {
           const pier = new THREE.Mesh(boxGeo, stoneMat);
-          pier.scale.set(0.55, 2.7, 0.55);
-          pier.position.set(cx + sx, 17.0, cz + sz);
-          harbor.add(pier);
+          pier.scale.set(0.2, 0.98, 0.2);
+          pier.position.set(cx + sx, 6.0, cz + sz);
+          townGroup.add(pier);
         }
       }
 
       const cornice = new THREE.Mesh(boxGeo, stoneMat);
-      cornice.scale.set(3.5, 0.55, 3.5);
-      cornice.position.set(cx, 18.6, cz);
-      harbor.add(cornice);
+      cornice.scale.set(1.3, 0.22, 1.3);
+      cornice.position.set(cx, 6.6, cz);
+      townGroup.add(cornice);
 
       const spire = new THREE.Mesh(octConeGeo, stoneMidMat);
-      spire.scale.set(1.5, 3.8, 1.5);
-      spire.position.set(cx, 20.8, cz);
-      harbor.add(spire);
+      spire.scale.set(0.55, 1.4, 0.55);
+      spire.position.set(cx, 7.4, cz);
+      townGroup.add(spire);
     }
 
-    // E. Signature Monument per Dalmatian Port
+    // E. Signature Monument per Dalmatian Port (grounded proportionally on town shore)
     if (port.hubId === 'croatia-zadar') {
-      // Zadar Sea Organ marble steps + Romanesque St. Donatus Rotunda
       const organSteps = new THREE.Mesh(boxGeo, stoneMat);
-      organSteps.scale.set(4.8, 1.5, 26);
-      organSteps.position.set(7.2, 0.45, 22);
-      harbor.add(organSteps);
+      organSteps.scale.set(1.4, 0.55, 7.2);
+      organSteps.position.set(0.5, 0.24, 6.2);
+      townGroup.add(organSteps);
 
       const rotundaBase = new THREE.Mesh(cylGeo, stoneMat);
-      rotundaBase.scale.set(7.8, 11.2, 7.8);
-      rotundaBase.position.set(-22, 7.4, 10);
+      rotundaBase.scale.set(2.5, 3.8, 2.5);
+      rotundaBase.position.set(-7.2, 2.6, 3.2);
       rotundaBase.castShadow = !isSw;
-      harbor.add(rotundaBase);
+      townGroup.add(rotundaBase);
 
       for (const apseAng of [-0.6, 0, 0.6]) {
         const apse = new THREE.Mesh(cylGeo, stoneMidMat);
-        apse.scale.set(2.6, 9.6, 2.6);
-        apse.position.set(-22 + Math.cos(apseAng) * 6.8, 6.6, 10 + Math.sin(apseAng) * 6.8);
-        harbor.add(apse);
+        apse.scale.set(0.85, 3.2, 0.85);
+        apse.position.set(-7.2 + Math.cos(apseAng) * 2.2, 2.3, 3.2 + Math.sin(apseAng) * 2.2);
+        townGroup.add(apse);
       }
 
       const rotundaDrum = new THREE.Mesh(cylGeo, stoneMidMat);
-      rotundaDrum.scale.set(4.9, 6.2, 4.9);
-      rotundaDrum.position.set(-22, 15.8, 10);
-      harbor.add(rotundaDrum);
+      rotundaDrum.scale.set(1.6, 2.1, 1.6);
+      rotundaDrum.position.set(-7.2, 5.4, 3.2);
+      townGroup.add(rotundaDrum);
 
       const rotundaCap = new THREE.Mesh(coneGeo, terracottaDarkMat);
-      rotundaCap.scale.set(5.6, 3.4, 5.6);
-      rotundaCap.position.set(-22, 20.5, 10);
-      harbor.add(rotundaCap);
+      rotundaCap.scale.set(1.85, 1.2, 1.85);
+      rotundaCap.position.set(-7.2, 7.0, 3.2);
+      townGroup.add(rotundaCap);
     } else if (port.hubId === 'croatia-kornati') {
-      // Authentic Kornati dry-stone shepherd's suhozid enclosure & weathered stone boat slipway (no medieval keep)
       const dryWallA = new THREE.Mesh(boxGeo, stoneShadeMat);
-      dryWallA.scale.set(1.1, 1.4, 24);
-      dryWallA.position.set(-14, 2.5, 2);
-      harbor.add(dryWallA);
+      dryWallA.scale.set(0.45, 0.55, 7.5);
+      dryWallA.position.set(-4.6, 1.05, 0.8);
+      townGroup.add(dryWallA);
 
       const dryWallB = new THREE.Mesh(boxGeo, stoneShadeMat);
-      dryWallB.scale.set(14, 1.4, 1.1);
-      dryWallB.position.set(-21, 2.5, 13.5);
-      harbor.add(dryWallB);
+      dryWallB.scale.set(4.8, 0.55, 0.45);
+      dryWallB.position.set(-7.0, 1.05, 4.5);
+      townGroup.add(dryWallB);
     } else if (port.hubId === 'croatia-sibenik') {
       const bastion = new THREE.Mesh(cylGeo, stoneMidMat);
-      bastion.scale.set(11.5, 8.2, 11.5);
-      bastion.position.set(15, 4.0, -36);
+      bastion.scale.set(3.2, 2.6, 3.2);
+      bastion.position.set(2.8, 1.2, -9.5);
       bastion.castShadow = !isSw;
-      harbor.add(bastion);
+      townGroup.add(bastion);
 
       const upperDeck = new THREE.Mesh(boxGeo, stoneMat);
-      upperDeck.scale.set(16, 4.8, 14);
-      upperDeck.position.set(8, 3.0, -34);
-      harbor.add(upperDeck);
+      upperDeck.scale.set(4.8, 1.6, 4.2);
+      upperDeck.position.set(1.0, 1.0, -8.5);
+      townGroup.add(upperDeck);
+    } else if (port.hubId === 'croatia-skradin') {
+      for (const jz of [-4.5, 4.5]) {
+        const jetty = new THREE.Mesh(boxGeo, pontoonMat);
+        jetty.scale.set(5.2, 0.22, 0.9);
+        jetty.position.set(2.8, 0.22, jz);
+        townGroup.add(jetty);
+      }
+
+      const belfryBase = new THREE.Mesh(boxGeo, stoneMidMat);
+      belfryBase.scale.set(2.0, 3.8, 2.0);
+      belfryBase.position.set(-6.8, 2.6, 2.8);
+      belfryBase.castShadow = !isSw;
+      townGroup.add(belfryBase);
+
+      const belfryArch = new THREE.Mesh(boxGeo, windowMat);
+      belfryArch.scale.set(0.95, 0.95, 0.95);
+      belfryArch.position.set(-6.8, 4.8, 2.8);
+      townGroup.add(belfryArch);
+
+      const belfryCap = new THREE.Mesh(coneGeo, terracottaMat);
+      belfryCap.scale.set(1.5, 1.15, 1.5);
+      belfryCap.position.set(-6.8, 5.85, 2.8);
+      townGroup.add(belfryCap);
     } else if (port.hubId === 'croatia-split') {
       const palaceFacade = new THREE.Mesh(boxGeo, stoneMat);
-      palaceFacade.scale.set(7.2, 13.5, 58);
-      palaceFacade.position.set(-11, 8.2, 4);
+      palaceFacade.scale.set(2.4, 4.6, 17.5);
+      palaceFacade.position.set(-4.2, 3.0, 1.0);
       palaceFacade.castShadow = !isSw;
-      harbor.add(palaceFacade);
+      townGroup.add(palaceFacade);
 
-      for (let az = -20; az <= 28; az += 6) {
+      for (let az = -6.5; az <= 8.5; az += 2.2) {
         const pilaster = new THREE.Mesh(boxGeo, stoneShadeMat);
-        pilaster.scale.set(1.2, 11.5, 1.4);
-        pilaster.position.set(-6.9, 7.6, az);
-        harbor.add(pilaster);
+        pilaster.scale.set(0.45, 3.8, 0.48);
+        pilaster.position.set(-2.9, 2.8, az);
+        townGroup.add(pilaster);
       }
 
       const domnius = new THREE.Mesh(boxGeo, stoneMat);
-      domnius.scale.set(4.6, 28, 4.6);
-      domnius.position.set(-22, 16, 6);
+      domnius.scale.set(1.5, 9.2, 1.5);
+      domnius.position.set(-7.6, 5.6, 2.0);
       domnius.castShadow = !isSw;
-      harbor.add(domnius);
+      townGroup.add(domnius);
     } else if (port.hubId === 'croatia-hvar') {
       const arsenal = new THREE.Mesh(boxGeo, stoneMidMat);
-      arsenal.scale.set(9, 8.5, 22);
-      arsenal.position.set(-12, 5.8, -4);
-      harbor.add(arsenal);
+      arsenal.scale.set(3.2, 2.8, 7.2);
+      arsenal.position.set(-4.4, 2.1, -1.5);
+      townGroup.add(arsenal);
 
       const forticaWall = new THREE.Mesh(boxGeo, stoneMat);
-      forticaWall.scale.set(14, 10, 26);
-      forticaWall.position.set(-48, 26, 10);
+      forticaWall.scale.set(5.2, 3.6, 9.0);
+      forticaWall.position.set(-18, 12.5, 3.5);
       forticaWall.castShadow = !isSw;
-      harbor.add(forticaWall);
+      townGroup.add(forticaWall);
 
       const forticaTurret = new THREE.Mesh(cylGeo, stoneShadeMat);
-      forticaTurret.scale.set(4.2, 12.5, 4.2);
-      forticaTurret.position.set(-43, 28, 22);
-      harbor.add(forticaTurret);
+      forticaTurret.scale.set(1.5, 4.5, 1.5);
+      forticaTurret.position.set(-16, 13.5, 7.5);
+      townGroup.add(forticaTurret);
     } else if (port.hubId === 'croatia-korcula') {
       const rampart = new THREE.Mesh(boxGeo, stoneMat);
-      rampart.scale.set(4.5, 9.5, 54);
-      rampart.position.set(-10, 6.0, 0);
+      rampart.scale.set(1.6, 3.2, 17.0);
+      rampart.position.set(-4.0, 2.3, 0);
       rampart.castShadow = !isSw;
-      harbor.add(rampart);
+      townGroup.add(rampart);
 
       const revelinTower = new THREE.Mesh(cylGeo, stoneMidMat);
-      revelinTower.scale.set(5.8, 15, 5.8);
-      revelinTower.position.set(-8, 9.2, -16);
+      revelinTower.scale.set(2.0, 5.2, 2.0);
+      revelinTower.position.set(-3.2, 3.4, -5.5);
       revelinTower.castShadow = !isSw;
-      harbor.add(revelinTower);
+      townGroup.add(revelinTower);
 
       const revelinCap = new THREE.Mesh(coneGeo, terracottaDarkMat);
-      revelinCap.scale.set(6.2, 3.8, 6.2);
-      revelinCap.position.set(-8, 18.5, -16);
-      harbor.add(revelinCap);
+      revelinCap.scale.set(2.15, 1.35, 2.15);
+      revelinCap.position.set(-3.2, 6.6, -5.5);
+      townGroup.add(revelinCap);
     } else if (port.hubId === 'croatia-dubrovnik') {
       const seaWall = new THREE.Mesh(boxGeo, stoneMat);
-      seaWall.scale.set(5.2, 13.0, 66);
-      seaWall.position.set(-9, 7.4, 0);
+      seaWall.scale.set(1.8, 4.4, 19.0);
+      seaWall.position.set(-3.8, 2.8, 0);
       seaWall.castShadow = !isSw;
-      harbor.add(seaWall);
+      townGroup.add(seaWall);
 
       const bokar = new THREE.Mesh(cylGeo, stoneMidMat);
-      bokar.scale.set(6.8, 14.5, 6.8);
-      bokar.position.set(-4, 8.0, 28);
+      bokar.scale.set(2.2, 4.8, 2.2);
+      bokar.position.set(-2.0, 2.9, 8.5);
       bokar.castShadow = !isSw;
-      harbor.add(bokar);
+      townGroup.add(bokar);
 
       const minceta = new THREE.Mesh(cylGeo, stoneMat);
-      minceta.scale.set(8.0, 20, 8.0);
-      minceta.position.set(-28, 14, -14);
+      minceta.scale.set(2.6, 6.8, 2.6);
+      minceta.position.set(-10.0, 5.2, -5.0);
       minceta.castShadow = !isSw;
-      harbor.add(minceta);
+      townGroup.add(minceta);
 
       const mincetaCrown = new THREE.Mesh(cylGeo, slateMat);
-      mincetaCrown.scale.set(8.6, 2.0, 8.6);
-      mincetaCrown.position.set(-28, 24.8, -14);
-      harbor.add(mincetaCrown);
+      mincetaCrown.scale.set(2.8, 0.75, 2.8);
+      mincetaCrown.position.set(-10.0, 8.9, -5.0);
+      townGroup.add(mincetaCrown);
     }
 
     group.add(harbor);
   }
 
+  const lodMaxDist = trueScale ? 2600 : 760;
   const updateLod = (cameraWorldPos: THREE.Vector3) => {
     for (let i = 0; i < lodDetails.length; i += 1) {
       const dGroup = lodDetails[i];
       _lodPos.setFromMatrixPosition(dGroup.matrixWorld);
-      dGroup.visible = _lodPos.distanceTo(cameraWorldPos) < 760;
+      dGroup.visible = _lodPos.distanceTo(cameraWorldPos) < lodMaxDist;
     }
   };
 

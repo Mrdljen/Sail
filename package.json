@@ -10,8 +10,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "npm run test:fast",
-    "test:fast": "npx tsx --test --test-name-pattern=\"^(?!.*\\[heavy\\])\" src/sim/oceanConfig.test.ts src/sim/hullPhysics.test.ts src/sim/sailForcePort.test.ts src/sim/polarValidation.test.ts src/sim/instrumentData.test.ts src/sim/lessonProgress.test.ts src/sim/physics.test.ts src/three/resilientGltfLoader.test.ts src/world/generation.test.ts src/world/croatiaCoast.test.mjs src/world/dalmatiaPack.test.ts src/world/croatiaTerrain.test.ts",
-    "test:full": "npx tsx --test src/sim/oceanConfig.test.ts src/sim/hullPhysics.test.ts src/sim/sailForcePort.test.ts src/sim/polarValidation.test.ts src/sim/instrumentData.test.ts src/sim/lessonProgress.test.ts src/sim/physics.test.ts src/three/resilientGltfLoader.test.ts src/world/generation.test.ts src/world/croatiaCoast.test.mjs src/world/dalmatiaPack.test.ts src/world/croatiaTerrain.test.ts",
+    "test:fast": "npx tsx --test --test-name-pattern=\"^(?!.*\\[heavy\\])\" src/sim/oceanConfig.test.ts src/sim/hullPhysics.test.ts src/sim/sailForcePort.test.ts src/sim/polarValidation.test.ts src/sim/enginePhysics.test.ts src/sim/instrumentData.test.ts src/sim/lessonProgress.test.ts src/sim/physics.test.ts src/three/resilientGltfLoader.test.ts src/world/generation.test.ts src/world/croatiaCoast.test.mjs src/world/dalmatiaPack.test.ts src/world/croatiaTerrain.test.ts src/world/sibenikAnchorages.test.ts",
+    "test:full": "npx tsx --test src/sim/oceanConfig.test.ts src/sim/hullPhysics.test.ts src/sim/sailForcePort.test.ts src/sim/polarValidation.test.ts src/sim/enginePhysics.test.ts src/sim/instrumentData.test.ts src/sim/lessonProgress.test.ts src/sim/physics.test.ts src/three/resilientGltfLoader.test.ts src/world/generation.test.ts src/world/croatiaCoast.test.mjs src/world/dalmatiaPack.test.ts src/world/croatiaTerrain.test.ts src/world/sibenikAnchorages.test.ts",
     "test:periodic": "npx tsx --test --test-name-pattern=\"\\[heavy\\]\" src/sim/physics.test.ts src/world/croatiaTerrain.test.ts"
   },
   "dependencies": {

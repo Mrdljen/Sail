@@ -6,12 +6,21 @@ import {
   KTS_TO_MS,
   MS_TO_KTS,
   solveFoilAndManeuver,
-  WATER_RHO,
   type FoilForceOutput,
 } from './foilPhysics';
-import { computeGzRightingMomentNm, evaluateHullResistance } from './hullPhysics';
+import {
+  applyAuxiliaryEngineToSailingMotion,
+  createInitialEngineState,
+  stepEngineState,
+} from './enginePhysics';
+import {
+  buildPureSailingInput,
+  getBaseSimHoursPerRealSec,
+  getSimHoursPerRealSec,
+  stepPureSailingDynamics,
+} from './sailingPhysics';
 import { getRealismProfile } from './realism';
-import { computeRiggingFailureChance, evaluateWearFactors, HYDRO_TUNING, WEAR_TUNING } from './tuning';
+import { computeRiggingFailureChance, evaluateWearFactors, SIM_TIME_TUNING, WEAR_TUNING } from './tuning';
 import { computeGreatCircleNm, HANDCRAFTED_HUBS } from './worldHubs';
 import { archetypeForHub, portRegionForHub } from '../world/generators';
 import {
@@ -25,6 +34,7 @@ import {
 } from '../world/croatiaCoast.js';
 import {
   COVE_ARRIVAL_DISTANCE_NM,
+  CROATIA_NM_TO_WORLD_M,
   PASSAGE_NM_TO_WORLD_M,
   islandApproachOffsetM,
   sampleIslandDepthM,
@@ -42,7 +52,14 @@ import type {
   WorldHub,
 } from '../types/sailing';
 
-export { classifyPointOfSail, getOptimalSheetPct, getReefAreaFactor, getRealismProfile };
+export {
+  classifyPointOfSail,
+  getBaseSimHoursPerRealSec,
+  getOptimalSheetPct,
+  getRealismProfile,
+  getReefAreaFactor,
+  getSimHoursPerRealSec,
+};
 
 export const CURRENT_SAVE_VERSION = 4;
 export const FIXED_PHYSICS_DT = 1 / 60; // 60 Hz deterministic fixed physics step
@@ -191,18 +208,78 @@ export function createInitialSimulationState(
   const croatiaSpawn = isCroatiaRoute
     ? findClearCroatiaSpawn(
         createCroatiaRouteFrame(origin, dest, totalDistanceNm),
-        PASSAGE_NM_TO_WORLD_M,
-        75,
+        CROATIA_NM_TO_WORLD_M,
+        180,
       )
     : null;
   const initialXNm = croatiaSpawn ? croatiaSpawn.xNm : 2.2;
   const initialZNm = croatiaSpawn ? croatiaSpawn.zNm : 0;
 
-  const initSpeedKts = Math.min(spec.hullSpeedKts * 0.72, 4.8 + (spec.lengthFt - 19) * 0.08);
+  const guessSpeedKts = Math.min(spec.hullSpeedKts * 0.72, 4.8 + (spec.lengthFt - 19) * 0.08);
   const simRealism = 0.65;
   const profile = getRealismProfile(simRealism, spec.noGoAngleDeg);
 
-  return {
+  const initialWeather: SimulationState['weather'] = isCroatiaRoute
+    ? {
+        phase: 'trade-winds',
+        trueWindDirDeg: 315, // Afternoon Dalmatian NW Maestral
+        trueWindSpeedKts: 13,
+        gustSpeedKts: 15,
+        barometerHpa: 1018,
+        barometerTrend: 'Steady',
+        waveHeightM: 0.72,
+        oceanCurrentDirDeg: 325,
+        oceanCurrentKts: 0.25,
+        cloudCover: 0.12,
+        rainIntensity: 0,
+        timeOfDayHours: 12.5,
+        squallTriggered: false,
+        squallCleared: false,
+        manualWindHold: false,
+        forecastText:
+          'Split Radio Ch 16: Summer Maestral NW 11-16 kts, Adriatic micro-tide 0.25m, seas 0.7m. Watch Velebit/Dinara gaps for NE Bora gusts.',
+      }
+    : {
+        phase: 'trade-winds',
+        trueWindDirDeg: 25,
+        trueWindSpeedKts: 15,
+        gustSpeedKts: 17,
+        barometerHpa: 1018,
+        barometerTrend: 'Steady',
+        waveHeightM: 1.1,
+        oceanCurrentDirDeg: 110,
+        oceanCurrentKts: 0.7,
+        cloudCover: 0.25,
+        rainIntensity: 0,
+        timeOfDayHours: 10.5,
+        squallTriggered: false,
+        squallCleared: false,
+        manualWindHold: false,
+        forecastText:
+          'VHF Ch 16 Weatherfax: NE Trade Winds 14-18 kts, barometer 1018 hPa steady. Watch for afternoon squall trough near 40 NM.',
+      };
+
+  const initDepthM = computeDepthAtPassage(initialXNm, initialZNm, totalDistanceNm, origin.id, dest.id);
+  const initAw = computeApparentWind(
+    initialHeadingDeg,
+    guessSpeedKts,
+    initialWeather.trueWindDirDeg,
+    initialWeather.trueWindSpeedKts,
+  );
+  const initOptSheet = getOptimalSheetPct(Math.abs(initAw.awaDeg));
+  const initBoomSide: -1 | 1 = initAw.awaDeg >= 0 ? -1 : 1;
+  const initTackSide = initAw.awaDeg >= 0 ? 'starboard' : 'port';
+  const initSpeedKts = guessSpeedKts;
+  const initTrackRad = degToRad(initialHeadingDeg);
+  const initCurrRad = degToRad(initialWeather.oceanCurrentDirDeg);
+  const initVelEast =
+    Math.sin(initTrackRad) * initSpeedKts + Math.sin(initCurrRad) * initialWeather.oceanCurrentKts;
+  const initVelNorth =
+    Math.cos(initTrackRad) * initSpeedKts + Math.cos(initCurrRad) * initialWeather.oceanCurrentKts;
+  const initSogKts = Math.hypot(initVelEast, initVelNorth);
+  const initCogDeg = initSogKts > 0.15 ? normalizeAngle360(radToDeg(Math.atan2(initVelEast, initVelNorth))) : initialHeadingDeg;
+
+  const baseState: SimulationState = {
     saveVersion: CURRENT_SAVE_VERSION,
     boatId: spec.id,
     exteriorModelId: spec.exteriorModelId,
@@ -210,30 +287,31 @@ export function createInitialSimulationState(
     simRealism,
     realismPreset: profile.preset,
     headingDeg: initialHeadingDeg,
-    cogDeg: initialHeadingDeg,
+    cogDeg: initCogDeg,
     rudderAngleDeg: 0,
     surgeVelMs: initSpeedKts * KTS_TO_MS,
-    swayVelMs: 0.08,
+    swayVelMs: 0.04,
     yawRateDegS: 0,
     rollVelDegS: 0,
     wavePitchDeg: 0,
     boatSpeedKts: initSpeedKts,
-    sogKts: initSpeedKts + 0.4,
-    leewayDeg: 1.5,
-    heelDeg: -8, // Port tack (wind from port = AWA -65) -> heels starboard (negative rotation around Z? Let's keep sign consistent with solveFoil)
+    sogKts: initSogKts,
+    leewayDeg: 1.0,
+    heelDeg: initBoomSide * 7,
     pitchDeg: 0,
-    apparentWindAngleDeg: -65,
-    apparentWindSpeedKts: 15.2,
-    pointOfSail: 'Close Reach',
-    tackSide: 'port',
-    boomSide: 1,
-    boomAngleDeg: 24,
+    apparentWindAngleDeg: initAw.awaDeg,
+    apparentWindSpeedKts: initAw.awsKts,
+    pointOfSail: classifyPointOfSail(Math.abs(initAw.awaDeg), profile.noGoDeg),
+    tackSide: initTackSide,
+    boomSide: initBoomSide,
+    boomAngleDeg: initBoomSide * lerp(85, 5, initOptSheet / 100),
     maneuverState: 'sailing',
     angleOfAttackDeg: 22,
-    sailLiftN: 680,
-    sailDragN: 190,
-    mainsheetPct: 76,
-    jibsheetPct: 74,
+    sailLiftN: 540,
+    sailDragN: 160,
+    mainsheetPct: initOptSheet,
+    jibsheetPct: initOptSheet,
+    mainDeployed: true,
     jibDeployed: true,
     staysailDeployed: spec.hasStaysail,
     reefLevel: 0,
@@ -243,6 +321,7 @@ export function createInitialSimulationState(
     autopilotMode: 'manual',
     autopilotTargetDeg: initialHeadingDeg,
     timeCompression: 1,
+    engine: createInitialEngineState(),
     electrical: {
       navLights: false,
       cabinLights: true,
@@ -296,43 +375,7 @@ export function createInitialSimulationState(
       tidalCurrentKts: isCroatiaRoute ? 0.12 : 0.8,
       swingAngleDeg: 0,
     },
-    weather: isCroatiaRoute
-      ? {
-          phase: 'trade-winds',
-          trueWindDirDeg: 315, // Afternoon Dalmatian NW Maestral
-          trueWindSpeedKts: 13,
-          gustSpeedKts: 15,
-          barometerHpa: 1018,
-          barometerTrend: 'Steady',
-          waveHeightM: 0.72,
-          oceanCurrentDirDeg: 325,
-          oceanCurrentKts: 0.25,
-          cloudCover: 0.12,
-          rainIntensity: 0,
-          timeOfDayHours: 12.5,
-          squallTriggered: false,
-          squallCleared: false,
-          forecastText:
-            'Split Radio Ch 16: Summer Maestral NW 11-16 kts, Adriatic micro-tide 0.25m, seas 0.7m. Watch Velebit/Dinara gaps for NE Bora gusts.',
-        }
-      : {
-          phase: 'trade-winds',
-          trueWindDirDeg: 25,
-          trueWindSpeedKts: 15,
-          gustSpeedKts: 17,
-          barometerHpa: 1018,
-          barometerTrend: 'Steady',
-          waveHeightM: 1.1,
-          oceanCurrentDirDeg: 110,
-          oceanCurrentKts: 0.7,
-          cloudCover: 0.25,
-          rainIntensity: 0,
-          timeOfDayHours: 10.5,
-          squallTriggered: false,
-          squallCleared: false,
-          forecastText:
-            'VHF Ch 16 Weatherfax: NE Trade Winds 14-18 kts, barometer 1018 hPa steady. Watch for afternoon squall trough near 40 NM.',
-        },
+    weather: initialWeather,
     passage: {
       fromHubId: origin.id,
       toHubId: dest.id,
@@ -342,7 +385,7 @@ export function createInitialSimulationState(
       distanceSailedNm: 0,
       xNm: initialXNm,
       zNm: initialZNm,
-      depthM: computeDepthAtPassage(initialXNm, initialZNm, totalDistanceNm, origin.id, dest.id),
+      depthM: initDepthM,
       elapsedHours: 0,
       peakSpeedKts: initSpeedKts,
       maxGustKts: isCroatiaRoute ? 15 : 17,
@@ -357,6 +400,69 @@ export function createInitialSimulationState(
     distress: null,
     alertMessage: null,
     lastLogEntry: `Cleared ${origin.name} harbor mouth bound for ${dest.name} (${totalDistanceNm} NM).`,
+  };
+
+  // Solve accurate initial trim, heel, and steady headway from actual route heading & wind
+  const solvedInit = solveFoilAndManeuver(baseState, initAw.awaDeg, initAw.awsKts, 0);
+  const steadySpeedKts = Math.max(2.2, Math.min(spec.hullSpeedKts * 0.92, solvedInit.targetSpeedKts));
+  const awSteady = computeApparentWind(
+    initialHeadingDeg,
+    steadySpeedKts,
+    initialWeather.trueWindDirDeg,
+    initialWeather.trueWindSpeedKts,
+  );
+  const steadyOptSheet = getOptimalSheetPct(Math.abs(awSteady.awaDeg));
+  const steadyForces = solveFoilAndManeuver(
+    {
+      ...baseState,
+      boatSpeedKts: steadySpeedKts,
+      surgeVelMs: steadySpeedKts * KTS_TO_MS,
+      mainsheetPct: steadyOptSheet,
+      jibsheetPct: steadyOptSheet,
+    },
+    awSteady.awaDeg,
+    awSteady.awsKts,
+    0,
+  );
+  const steadyEast =
+    Math.sin(degToRad(initialHeadingDeg + steadyForces.leewayDeg)) * steadySpeedKts +
+    Math.sin(initCurrRad) * initialWeather.oceanCurrentKts;
+  const steadyNorth =
+    Math.cos(degToRad(initialHeadingDeg + steadyForces.leewayDeg)) * steadySpeedKts +
+    Math.cos(initCurrRad) * initialWeather.oceanCurrentKts;
+  const steadySogKts = Math.hypot(steadyEast, steadyNorth);
+  const steadyCogDeg =
+    steadySogKts > 0.15
+      ? normalizeAngle360(radToDeg(Math.atan2(steadyEast, steadyNorth)))
+      : initialHeadingDeg;
+
+  return {
+    ...baseState,
+    cogDeg: steadyCogDeg,
+    surgeVelMs: steadySpeedKts * KTS_TO_MS,
+    boatSpeedKts: steadySpeedKts,
+    sogKts: steadySogKts,
+    leewayDeg: steadyForces.leewayDeg,
+    heelDeg: steadyForces.targetHeelDeg,
+    apparentWindAngleDeg: awSteady.awaDeg,
+    apparentWindSpeedKts: awSteady.awsKts,
+    pointOfSail: steadyForces.pointOfSail,
+    tackSide: steadyForces.tackSide,
+    boomSide: steadyForces.boomSide,
+    boomAngleDeg: steadyForces.boomAngleDeg,
+    maneuverState: steadyForces.maneuverState,
+    angleOfAttackDeg: steadyForces.angleOfAttackDeg,
+    sailLiftN: steadyForces.sailLiftN,
+    sailDragN: steadyForces.sailDragN,
+    mainsheetPct: steadyOptSheet,
+    jibsheetPct: steadyOptSheet,
+    sailEfficiency: steadyForces.sailEfficiency,
+    isLuffing: steadyForces.isLuffing,
+    isOverpowered: steadyForces.isOverpowered,
+    passage: {
+      ...baseState.passage,
+      peakSpeedKts: steadySpeedKts,
+    },
   };
 }
 
@@ -402,9 +508,12 @@ export function migrateSaveState(rawParsed: unknown): SimulationState {
     yawRateDegS: typeof parsed.yawRateDegS === 'number' ? parsed.yawRateDegS : 0,
     rollVelDegS: typeof parsed.rollVelDegS === 'number' ? parsed.rollVelDegS : 0,
     wavePitchDeg: typeof parsed.wavePitchDeg === 'number' ? parsed.wavePitchDeg : 0,
+    mainDeployed:
+      typeof parsed.mainDeployed === 'boolean' ? parsed.mainDeployed : true,
     staysailDeployed:
       typeof parsed.staysailDeployed === 'boolean' ? parsed.staysailDeployed : spec.hasStaysail,
     vesselCfg: { ...base.vesselCfg, ...(parsed.vesselCfg ?? {}) },
+    engine: { ...base.engine, ...(parsed.engine ?? {}) },
     electrical: (() => {
       const merged = { ...base.electrical, ...(parsed.electrical ?? {}) };
       if (typeof parsed.electrical?.dryFoodDays !== 'number' && typeof parsed.electrical?.provisionsDays === 'number') {
@@ -462,7 +571,7 @@ export function updateWeather(
 
   if (
     !w.squallCleared &&
-    (forceSquall || (!w.squallTriggered && progressRatio >= 0.28 && progressRatio <= 0.65))
+    (forceSquall || (!w.manualWindHold && !w.squallTriggered && progressRatio >= 0.28 && progressRatio <= 0.65))
   ) {
     if (w.phase === 'trade-winds') {
       w.phase = 'barometer-falling';
@@ -530,6 +639,19 @@ export function updateWeather(
       w.phase = 'trade-winds';
       w.barometerTrend = 'Steady';
     }
+  } else if (w.manualWindHold) {
+    // Respect player / URL wind hold without overwriting trueWindSpeedKts or trueWindDirDeg
+    w.gustSpeedKts =
+      w.trueWindSpeedKts <= 1
+        ? w.trueWindSpeedKts
+        : w.trueWindSpeedKts + Math.max(1.0, w.trueWindSpeedKts * 0.14);
+    w.waveHeightM =
+      w.trueWindSpeedKts <= 1
+        ? 0.08
+        : clamp(0.16 + w.trueWindSpeedKts * 0.052, 0.2, 3.4);
+    w.cloudCover = w.trueWindSpeedKts > 22 ? 0.35 : 0.12;
+    w.barometerHpa = 1018;
+    w.rainIntensity = 0;
   } else if (isAdriatic) {
     // Dalmatian diurnal thermal Maestral (11-18h NW 11-17 kt) vs gentle SE Jugo / night land breeze
     const tod = w.timeOfDayHours;
@@ -561,6 +683,7 @@ export function updateWeather(
 export function updateElectricalAndGalley(
   state: SimulationState,
   simHoursDelta: number,
+  alternatorWatts = 0,
 ): SimulationState['electrical'] {
   const spec = BOAT_SPECS[state.boatId];
   const e = { ...state.electrical };
@@ -580,13 +703,13 @@ export function updateElectricalAndGalley(
   if (state.autopilotMode === 'compass') draw += 26;
   e.drawWatts = draw;
 
-  const netWatts = e.solarWatts - e.drawWatts;
+  const netWatts = e.solarWatts + alternatorWatts - e.drawWatts;
   const effectiveCap = e.batteryCapacityAh * clamp(state.wear.battery / 100, 0.45, 1.0);
   const deltaAh = (netWatts / 12.5) * simHoursDelta;
   e.batteryAh = clamp(e.batteryAh + deltaAh, 0, effectiveCap);
 
   const soc = e.batteryAh / Math.max(1, effectiveCap);
-  e.voltage = 11.1 + soc * 2.1 + (e.solarWatts > e.drawWatts ? 0.6 : 0);
+  e.voltage = 11.1 + soc * 2.1 + (e.solarWatts + alternatorWatts > e.drawWatts ? 0.6 : 0);
 
   if (e.batteryAh <= 0.5) {
     e.fridgeOn = false;
@@ -720,8 +843,9 @@ function stepFixedSubstep(
   dt: number,
   controls?: { rudderInput?: number; forceSquall?: boolean },
 ): SimulationState {
-  // Base rate: 1x = 0.008 sim hours/sec, 10x = 0.08, 60x = 0.48
-  const simHoursDelta = dt * 0.008 * prev.timeCompression;
+  // Trade-Wind compressed passages run 28.8x baseline (0.008 sim-hr/s); 1:1 Croatia runs true real-time (1/3600 sim-hr/s) at 1x
+  const simHoursDelta =
+    dt * getSimHoursPerRealSec(prev.passage.fromHubId, prev.passage.toHubId, prev.timeCompression);
   const spec = BOAT_SPECS[prev.boatId];
   const cfg = prev.vesselCfg ?? spec.defaultCfg;
   const profile = getRealismProfile(prev.simRealism, spec.noGoAngleDeg);
@@ -755,7 +879,25 @@ function stepFixedSubstep(
       weather.trueWindDirDeg,
       weather.trueWindSpeedKts,
     );
-    const electrical = updateElectricalAndGalley(prev, simHoursDelta);
+    const anchoredEngine = stepEngineState(
+      spec.engine,
+      prev.engine ?? createInitialEngineState(),
+      prev.electrical.fuelLiters ?? spec.fuelTankLiters,
+      spec.hullSpeedKts * KTS_TO_MS,
+      0,
+      dt,
+      simHoursDelta,
+      true,
+    );
+    const electrical = updateElectricalAndGalley(
+      prev,
+      simHoursDelta,
+      anchoredEngine.engine.alternatorWatts,
+    );
+    electrical.fuelLiters = Math.max(
+      0,
+      (electrical.fuelLiters ?? spec.fuelTankLiters) - anchoredEngine.fuelConsumedL,
+    );
 
     return {
       ...prev,
@@ -775,6 +917,7 @@ function stepFixedSubstep(
       apparentWindAngleDeg: awaDeg,
       apparentWindSpeedKts: awsKts,
       pointOfSail: classifyPointOfSail(Math.abs(awaDeg), profile.noGoDeg),
+      engine: anchoredEngine.engine,
       electrical,
       weather,
       anchor: anchored.anchor,
@@ -786,9 +929,11 @@ function stepFixedSubstep(
         elapsedHours: prev.passage.elapsedHours + simHoursDelta,
         maxGustKts: Math.max(prev.passage.maxGustKts, weather.gustSpeedKts),
       },
-      alertMessage: anchored.anchor.dragging
-        ? 'Anchor dragging! Pay out more rode or reef sails.'
-        : prev.alertMessage,
+      alertMessage: anchoredEngine.outOfFuelStall
+        ? `${spec.engine.name} stalled — fuel tank empty! Refuel at Chandlery.`
+        : anchored.anchor.dragging
+          ? 'Anchor dragging! Pay out more rode or reef sails.'
+          : prev.alertMessage,
     };
   }
 
@@ -807,10 +952,10 @@ function stepFixedSubstep(
     rudderAngleDeg = lerp(rudderAngleDeg, 0, clamp(dt * 2.2, 0, 1));
   }
 
-  // 2. Apparent Wind from current integrated velocity
+  // 2. Apparent Wind from current signed water velocity (supports both ahead sailing & astern motoring)
   const { awaDeg, awsKts } = computeApparentWind(
     prev.headingDeg,
-    prev.boatSpeedKts,
+    prev.surgeVelMs * MS_TO_KTS,
     weather.trueWindDirDeg,
     weather.trueWindSpeedKts,
   );
@@ -819,123 +964,75 @@ function stepFixedSubstep(
   const waveCyclePhase = prev.passage.elapsedHours * 4.2;
   const forces = solveFoilAndManeuver(prev, awaDeg, awsKts, waveCyclePhase);
 
-  // 4. True 4-DOF Rigid-Body Momentum Integration
-  // Note: timeScale boosts physical acceleration slightly during 10x/60x time compression so momentum responds smoothly without multi-step instability
-  const effMassKg = cfg.massKg * 1.08;
-  const u = prev.surgeVelMs;
-  const v = prev.swayVelMs;
-
-  // Surge resistance: Delft residuary wave-making + ITTC-57 viscous friction + heeled wetted correction + hullF fouling
+  // 4. Separated 4-DOF Motion Integration:
+  //    (a) Isolated pure sailing solver (unconditionally surge >= 0, forward-only drag)
+  //    (b) Independent auxiliary engine state & explicit propulsion coupler (only alters motion when in gear or coasting astern)
   const wearFactors = evaluateWearFactors(prev.wear);
-  const lengthScale = cfg.boatLengthM / Math.max(1, spec.defaultCfg.boatLengthM);
-  const wettedScale = cfg.wingSurDragM2 / Math.max(0.2, spec.defaultCfg.wingSurDragM2);
-  const hullFouling = wearFactors.hullDragMult;
-  const delftDrag = evaluateHullResistance(
-    prev.boatId,
-    spec.delftHull,
-    u,
-    prev.heelDeg,
-    spec.keelType,
-    lengthScale,
-    wettedScale,
-    hullFouling,
-    true,
-  );
-  const overpowerDragMult = forces.isOverpowered
-    ? 1 + (Math.abs(prev.heelDeg) - spec.maxSafeHeelDeg) * 0.04
-    : 1.0;
-  const rudRad = degToRad(rudderAngleDeg);
-  const turningDragN =
-    0.5 * WATER_RHO * cfg.rudderAreaM2 * 2.2 * Math.sin(rudRad) * Math.sin(rudRad) * (u * u + 0.5) +
-    Math.abs(prev.yawRateDegS) * cfg.massKg * 0.015;
+  const physAccelTimeScale =
+    prev.timeCompression === 1
+      ? SIM_TIME_TUNING.physAccelTimeScale1x
+      : SIM_TIME_TUNING.physAccelTimeScaleFast;
 
-  const rSurgeN =
-    delftDrag.totalDragN * overpowerDragMult * Math.sign(u || 1) +
-    forces.waveSlamDragN +
-    turningDragN * Math.sign(u || 1);
-
-  const fNetSurgeN = forces.fDriveN + forces.waveSurfPushN - rSurgeN;
-  // Scale physical time integration slightly for 1x responsiveness while preserving vessel mass inertia hierarchy
-  const physAccelTimeScale = prev.timeCompression === 1 ? 1.85 : 2.6;
-  let nextSurgeVelMs = clamp(
-    u + (fNetSurgeN / effMassKg) * dt * physAccelTimeScale,
-    -0.65,
-    forces.hullSpeedMs * 1.24,
+  const sailStep = stepPureSailingDynamics(
+    buildPureSailingInput(
+      prev,
+      spec,
+      cfg,
+      profile,
+      forces,
+      wearFactors.hullDragMult,
+      rudderAngleDeg,
+      awaDeg,
+      waveCyclePhase,
+      dt,
+      physAccelTimeScale,
+      prev.wear,
+    ),
   );
 
-  // Sway (lateral leeway) equation: Sail side force vs. Keel hydrodynamic lateral resistance
-  const swayMassKg = cfg.massKg * 1.48;
-  const uFlowMs = Math.max(0.65, Math.abs(nextSurgeVelMs));
-  const keelLatResistanceN =
-    0.5 * WATER_RHO * uFlowMs * cfg.keelAreaM2 * 4.6 * v +
-    0.5 * WATER_RHO * cfg.wingSurDragM2 * 0.65 * v * Math.abs(v);
-  const fNetSwayN = forces.fLatSignedN - keelLatResistanceN;
-  let nextSwayVelMs = clamp(
-    v + (fNetSwayN / swayMassKg) * dt * physAccelTimeScale,
-    -1.6,
-    1.6,
+  const engineStep = stepEngineState(
+    spec.engine,
+    prev.engine ?? createInitialEngineState(),
+    prev.electrical.fuelLiters ?? spec.fuelTankLiters,
+    forces.hullSpeedMs,
+    prev.surgeVelMs,
+    dt,
+    simHoursDelta,
+    false,
   );
 
-  // Yaw rotational dynamics: Rudder hydrodynamic torque + subtle weather helm - keel yaw damping
-  const rudderAreaRatio = clamp(cfg.rudderAreaM2 / spec.defaultCfg.rudderAreaM2, 0.5, 1.8);
-  const rudderHealth = lerp(0.5, 1.0, prev.wear.rudder / 100);
-  const rudderFlowFactor = clamp(Math.abs(nextSurgeVelMs) / 1.35, 0.16, 1.35);
-  const lengthAgility = clamp(8.5 / cfg.boatLengthM, 0.68, 1.35);
-  const yawInertia = Math.max(1200, cfg.massKg * cfg.boatLengthM * cfg.boatLengthM * 0.085);
-  const turnTorque =
-    rudderAngleDeg * rudderFlowFactor * rudderAreaRatio * rudderHealth * lengthAgility * yawInertia * 0.96;
-  const weatherHelmDeg =
-    profile.preset !== 'arcade' && Math.abs(prev.heelDeg) > 16
-      ? -Math.sign(prev.heelDeg) * (Math.abs(prev.heelDeg) - 16) * 0.14
-      : 0;
-  const weatherHelmTorque = weatherHelmDeg * yawInertia * 0.9;
-  const yawDampingTorque = prev.yawRateDegS * yawInertia * 2.6;
-  const nextYawRateDegS = clamp(
-    prev.yawRateDegS + ((turnTorque + weatherHelmTorque - yawDampingTorque) / yawInertia) * dt * physAccelTimeScale,
-    -38,
-    38,
-  );
-  const yawStepScale = prev.autopilotMode !== 'manual' ? clamp(Math.sqrt(prev.timeCompression), 1, 4) : 1;
-  const headingDeg = normalizeAngle360(prev.headingDeg + nextYawRateDegS * dt * yawStepScale);
+  const coupledMotion = applyAuxiliaryEngineToSailingMotion({
+    spec,
+    cfg,
+    profile,
+    forces,
+    hullFoulingMult: wearFactors.hullDragMult,
+    engine: engineStep.engine,
+    sailStep,
+    prevSurgeVelMs: prev.surgeVelMs,
+    prevSwayVelMs: prev.swayVelMs,
+    prevYawRateDegS: prev.yawRateDegS,
+    prevHeadingDeg: prev.headingDeg,
+    prevHeelDeg: prev.heelDeg,
+    rudderAngleDeg,
+    awaDeg,
+    autopilotMode: prev.autopilotMode,
+    timeCompression: prev.timeCompression,
+    dt,
+    physAccelTimeScale,
+  });
 
-  // Roll / Heel 2nd-order rotational dynamics: M_heel * cos(phi)^k - M_GZ(phi) - c * phi_dot
-  const heelRad = degToRad(prev.heelDeg);
-  const rollInertia = Math.max(450, cfg.massKg * spec.deckBeamM * spec.deckBeamM * 0.14);
-  const stabilityScale = cfg.stabilityBody / Math.max(0.1, spec.defaultCfg.stabilityBody);
-  const rightingTorqueNm = computeGzRightingMomentNm(
-    cfg.massKg,
-    prev.heelDeg,
-    spec.gzCurve,
-    stabilityScale,
-  );
-  const effectiveHeelingNm =
-    forces.heelingTorqueNm *
-    Math.pow(Math.max(0.25, Math.cos(heelRad)), HYDRO_TUNING.heelAerodynamicCosExp);
-  const rollDampingNm = prev.rollVelDegS * rollInertia * 0.082;
-  const netRollTorqueNm = effectiveHeelingNm - rightingTorqueNm - rollDampingNm;
-  const nextRollVelDegS = clamp(
-    prev.rollVelDegS + radToDeg(netRollTorqueNm / rollInertia) * dt * 2.2,
-    -55,
-    55,
-  );
-  const nextHeelDeg = clamp(
-    prev.heelDeg + nextRollVelDegS * dt * 2.2,
-    -profile.forgivingHeelCapDeg,
-    profile.forgivingHeelCapDeg,
-  );
+  let nextSurgeVelMs = coupledMotion.nextSurgeVelMs;
+  let nextSwayVelMs = coupledMotion.nextSwayVelMs;
+  const nextYawRateDegS = coupledMotion.nextYawRateDegS;
+  const headingDeg = coupledMotion.headingDeg;
+  const nextRollVelDegS = sailStep.nextRollVelDegS;
+  const nextHeelDeg = sailStep.nextHeelDeg;
+  const leewayDeg = coupledMotion.leewayDeg;
+  const wavePitchDeg = sailStep.wavePitchDeg;
 
-  let boatSpeedKts = Math.max(0, nextSurgeVelMs * MS_TO_KTS);
-  const leewayRad = Math.atan2(nextSwayVelMs, Math.max(0.35, Math.abs(nextSurgeVelMs)));
-  const leewayDeg =
-    Math.abs(awaDeg) < 125 && boatSpeedKts > 0.25
-      ? clamp(radToDeg(leewayRad) * profile.leewayScale, -14, 14)
-      : 0;
-
-  // Dynamic wave pitch (centralized "guess" swell encounter constants)
-  const wavePitchDeg =
-    Math.sin(waveCyclePhase * HYDRO_TUNING.wavePitchFreqMult) *
-    ((HYDRO_TUNING.wavePitchBaseDeg + weather.waveHeightM * HYDRO_TUNING.wavePitchPerMeterDeg) /
-      Math.max(0.5, cfg.pitchDampening));
+  const signedStwKts = nextSurgeVelMs * MS_TO_KTS;
+  let boatSpeedKts = Math.abs(signedStwKts);
 
   // 5. Position Integration in NM: STW + Leeway + Ocean Current + Coastal Tidal Stream
   const trackHeadingRad = degToRad(headingDeg + leewayDeg);
@@ -945,11 +1042,11 @@ function stepFixedSubstep(
 
   // Compass velocity components (NM/hr): +East, +North
   const velEast =
-    Math.sin(trackHeadingRad) * boatSpeedKts +
+    Math.sin(trackHeadingRad) * signedStwKts +
     Math.sin(currentRad) * weather.oceanCurrentKts +
     Math.sin(tideRad) * prev.anchor.tidalCurrentKts * coastalTideFactor;
   const velNorth =
-    Math.cos(trackHeadingRad) * boatSpeedKts +
+    Math.cos(trackHeadingRad) * signedStwKts +
     Math.cos(currentRad) * weather.oceanCurrentKts +
     Math.cos(tideRad) * prev.anchor.tidalCurrentKts * coastalTideFactor;
 
@@ -981,10 +1078,12 @@ function stepFixedSubstep(
     croatiaLandCollision =
       routeStep.hitLand && routeStep.depthM < CROATIA_MIN_SAILABLE_DEPTH_M;
     nextDepthM = routeStep.depthM;
+    const minGroundedSurge =
+      engineStep.engine.running && engineStep.engine.throttlePct <= -4 ? -0.45 : 0;
     if (croatiaLandCollision) {
-      nextSurgeVelMs = clamp(nextSurgeVelMs, -0.45, 0.35);
+      nextSurgeVelMs = clamp(nextSurgeVelMs, minGroundedSurge, 0.35);
       nextSwayVelMs *= 0.25;
-      boatSpeedKts = Math.max(0, nextSurgeVelMs * MS_TO_KTS);
+      boatSpeedKts = Math.abs(nextSurgeVelMs * MS_TO_KTS);
       sogKts = boatSpeedKts;
       cogDeg = headingDeg;
       distNmStep = Math.hypot(nextX - prev.passage.xNm, nextZ - prev.passage.zNm);
@@ -998,13 +1097,15 @@ function stepFixedSubstep(
       prev.passage.toHubId,
     );
     // Keep boats off dry Trade-Wind island meshes (< 1.3m) while allowing steering back toward deep water
+    const minGroundedSurge =
+      engineStep.engine.running && engineStep.engine.throttlePct <= -4 ? -0.45 : 0;
     if (nextDepthM < 1.3 && nextDepthM < depthM) {
       nextX = prev.passage.xNm;
       nextZ = prev.passage.zNm;
       nextDepthM = depthM;
-      nextSurgeVelMs = clamp(nextSurgeVelMs, -0.45, 0.35);
+      nextSurgeVelMs = clamp(nextSurgeVelMs, minGroundedSurge, 0.35);
       nextSwayVelMs *= 0.25;
-      boatSpeedKts = Math.max(0, nextSurgeVelMs * MS_TO_KTS);
+      boatSpeedKts = Math.abs(nextSurgeVelMs * MS_TO_KTS);
       sogKts = boatSpeedKts;
       distNmStep = 0;
     }
@@ -1064,7 +1165,15 @@ function stepFixedSubstep(
     upkeepChargedDays = totalWholeDays;
   }
 
-  const electrical = updateElectricalAndGalley(prev, simHoursDelta);
+  const electrical = updateElectricalAndGalley(
+    prev,
+    simHoursDelta,
+    engineStep.engine.alternatorWatts,
+  );
+  electrical.fuelLiters = Math.max(
+    0,
+    (electrical.fuelLiters ?? spec.fuelTankLiters) - engineStep.fuelConsumedL,
+  );
 
   // Non-fatal failure recovery check (GDD §4: Coastguard Tow / Jury-Rig Harbor Recovery)
   // Standing rigging failure probability escalates nonlinearly as rigF declines under heavy loads
@@ -1120,6 +1229,8 @@ function stepFixedSubstep(
   let alertMessage: string | null = null;
   if (groundedThisTick) {
     alertMessage = `Shoal grounding! Steer back toward channel center (z ≈ 0 NM) — hull damaged (${Math.round(nextWear.hull)}%).`;
+  } else if (engineStep.outOfFuelStall) {
+    alertMessage = `${spec.engine.name} stalled — fuel tank empty! Refuel at Chandlery.`;
   } else if (forces.accidentalGybeSlam) {
     alertMessage = 'ACCIDENTAL GYBE! Boom slammed across cockpit from by-the-lee — ease mainsheet before gybing!';
   } else if (forces.maneuverState === 'by-the-lee') {
@@ -1169,6 +1280,7 @@ function stepFixedSubstep(
     sailEfficiency: forces.sailEfficiency,
     isLuffing: forces.isLuffing,
     isOverpowered: forces.isOverpowered,
+    engine: engineStep.engine,
     electrical,
     wear: nextWear,
     inventory: {
@@ -1228,7 +1340,7 @@ export function stepSimulationWithAccumulator(
   rawDtSeconds: number,
   controls?: { rudderInput?: number; forceSquall?: boolean },
 ): SimulationState {
-  accumRef.current = Math.min(accumRef.current + clamp(rawDtSeconds, 0, 0.1), FIXED_PHYSICS_DT * 6);
+  accumRef.current = Math.min(accumRef.current + clamp(rawDtSeconds, 0, 0.25), FIXED_PHYSICS_DT * 15);
   let current = prev;
   let first = true;
   while (accumRef.current >= FIXED_PHYSICS_DT) {
@@ -1305,11 +1417,15 @@ export function simulateWatchSleep(
   const savedCompression = current.timeCompression;
 
   let wokeReason = `Completed ${hours.toFixed(1)}h watch smoothly.`;
-  const dtPerStep = stepSimHours / 0.008;
+  const baseSimHoursPerSec = getBaseSimHoursPerRealSec(
+    current.passage.fromHubId,
+    current.passage.toHubId,
+  );
+  const dtPerStep = stepSimHours / baseSimHoursPerSec;
 
   for (let i = 0; i < steps; i++) {
     current.timeCompression = 60;
-    const microDt = clamp(dtPerStep / 60, 0.01, 0.05);
+    const microDt = clamp(dtPerStep / 60, 0.01, 0.25);
     const reps = Math.max(1, Math.round(dtPerStep / (60 * microDt)));
     for (let r = 0; r < reps; r++) {
       current = stepSimulation(current, microDt);
@@ -1716,6 +1832,7 @@ export function switchOrPurchaseBoat(prev: SimulationState, targetBoat: BoatId):
     boatId: targetBoat,
     exteriorModelId: spec.exteriorModelId,
     vesselCfg: { ...spec.defaultCfg },
+    engine: createInitialEngineState(),
     staysailDeployed: spec.hasStaysail,
     inventory: {
       ...prev.inventory,
@@ -1743,5 +1860,141 @@ export function switchOrPurchaseBoat(prev: SimulationState, targetBoat: BoatId):
     },
     lastLogEntry: `Commissioned ${spec.name} (${spec.subtitle}).`,
     alertMessage: null,
+  };
+}
+
+export function toggleAuxiliaryEngine(prev: SimulationState): SimulationState {
+  const spec = BOAT_SPECS[prev.boatId];
+  const cur = prev.engine ?? createInitialEngineState();
+  if (cur.running) {
+    return {
+      ...prev,
+      engine: {
+        ...cur,
+        running: false,
+        throttlePct: 0,
+        thrustN: 0,
+        fuelBurnLph: 0,
+        alternatorWatts: 0,
+      },
+      lastLogEntry: `Stopped ${spec.engine.name}.`,
+    };
+  }
+  const fuel = prev.electrical.fuelLiters ?? 0;
+  if (fuel <= 0.01) {
+    return {
+      ...prev,
+      engine: { ...cur, running: false, throttlePct: 0, rpm: 0, thrustN: 0, fuelBurnLph: 0, alternatorWatts: 0 },
+      alertMessage: `Cannot start ${spec.engine.name} — ${spec.engine.fuelLabel.toLowerCase()} tank empty!`,
+    };
+  }
+  return {
+    ...prev,
+    engine: {
+      ...cur,
+      running: true,
+      throttlePct: 0,
+      rpm: Math.round(spec.engine.idleRpm * 0.85),
+      thrustN: 0,
+    },
+    alertMessage: null,
+    lastLogEntry: `Started ${spec.engine.name} (${spec.engine.type === 'outboard' ? 'Transom Outboard' : 'Inboard Diesel'}).`,
+  };
+}
+
+export function setAuxiliaryThrottle(prev: SimulationState, throttlePct: number): SimulationState {
+  const spec = BOAT_SPECS[prev.boatId];
+  const cur = prev.engine ?? createInitialEngineState();
+  const nextPct = Math.round(clamp(throttlePct, -100, 100));
+  const inGear = Math.abs(nextPct) >= 4;
+  if (!cur.running && !inGear) {
+    return {
+      ...prev,
+      engine: { ...cur, throttlePct: 0 },
+    };
+  }
+  const fuel = prev.electrical.fuelLiters ?? 0;
+  if (!cur.running && fuel <= 0.01) {
+    return {
+      ...prev,
+      engine: { ...cur, running: false, throttlePct: 0 },
+      alertMessage: `Cannot engage throttle — ${spec.engine.fuelLabel.toLowerCase()} tank empty!`,
+    };
+  }
+  const gearLabel =
+    nextPct === 0 || !inGear
+      ? 'Neutral'
+      : nextPct > 0
+        ? `Ahead ${nextPct}%`
+        : `Reverse ${Math.abs(nextPct)}%`;
+  return {
+    ...prev,
+    engine: {
+      ...cur,
+      running: true,
+      throttlePct: inGear ? nextPct : 0,
+      rpm: cur.running ? cur.rpm : Math.round(spec.engine.idleRpm * 0.85),
+    },
+    alertMessage: null,
+    lastLogEntry: `${spec.engine.name}: ${gearLabel}.`,
+  };
+}
+
+export function toggleMainsail(prev: SimulationState): SimulationState {
+  const nextDeployed = !(prev.mainDeployed ?? true);
+  return {
+    ...prev,
+    mainDeployed: nextDeployed,
+    alertMessage: null,
+    lastLogEntry: nextDeployed
+      ? 'Mainsail hoisted and drawing.'
+      : 'Mainsail dropped onto boom (bare main).',
+  };
+}
+
+export function setManualWeatherWind(
+  prev: SimulationState,
+  patch: { trueWindSpeedKts?: number; trueWindDirDeg?: number; manualWindHold?: boolean },
+): SimulationState {
+  const nextSpeed =
+    patch.trueWindSpeedKts !== undefined
+      ? clamp(patch.trueWindSpeedKts, 0, 45)
+      : prev.weather.trueWindSpeedKts;
+  const nextDir =
+    patch.trueWindDirDeg !== undefined
+      ? normalizeAngle360(patch.trueWindDirDeg)
+      : prev.weather.trueWindDirDeg;
+  const manualWindHold =
+    patch.manualWindHold !== undefined
+      ? patch.manualWindHold
+      : patch.trueWindSpeedKts !== undefined || patch.trueWindDirDeg !== undefined
+        ? true
+        : Boolean(prev.weather.manualWindHold);
+  const waveHeightM =
+    nextSpeed <= 1 ? 0.08 : clamp(0.16 + nextSpeed * 0.052, 0.2, 3.4);
+  const gustSpeedKts =
+    nextSpeed <= 1 ? nextSpeed : nextSpeed + Math.max(1.0, nextSpeed * 0.14);
+
+  return {
+    ...prev,
+    weather: {
+      ...prev.weather,
+      phase: 'trade-winds',
+      barometerHpa: 1018,
+      barometerTrend: 'Steady',
+      rainIntensity: 0,
+      cloudCover: nextSpeed > 22 ? 0.35 : 0.12,
+      trueWindSpeedKts: nextSpeed,
+      trueWindDirDeg: nextDir,
+      gustSpeedKts,
+      waveHeightM,
+      manualWindHold,
+      forecastText: manualWindHold
+        ? `Manual Weather Override: Wind ${Math.round(nextSpeed)} kt from ${String(Math.round(nextDir)).padStart(3, '0')}°, seas ${waveHeightM.toFixed(1)}m.`
+        : prev.weather.forecastText,
+    },
+    lastLogEntry: manualWindHold
+      ? `Set manual wind to ${Math.round(nextSpeed)} kt @ ${String(Math.round(nextDir)).padStart(3, '0')}°.`
+      : 'Returned wind to automatic diurnal forecast.',
   };
 }

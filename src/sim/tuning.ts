@@ -28,6 +28,12 @@ export const SAIL_TUNING = {
   arcadeAutoTrimBlend: 0.70,
   arcadeMinForwardCoeff: 0.22,
   arcadeInIronsDriveCoeff: 0.24,
+  // guess: soft Dacron luffing collapse & head-to-wind sail depowering
+  overEaseLuffLiftCollapse: 0.86, // guess: Cl collapse at full over-ease luffing
+  overEaseLuffAreaCollapse: 0.74, // guess: effective drawing sail area reduction when completely luffing/flagging
+  overEaseLuffExtraCd: 0.42, // guess: flutter parasitic drag added on luffing canvas
+  noGoHeadToWindBandDeg: 26, // guess: inner AWA band (< ~26° when inIronsGhostDrive is false) where close-hauled airflow collapses completely
+  noGoSailCollapseFrac: 0.90, // guess: lift & area collapse inside head-to-wind irons cone
   // guess: threshold for by-the-lee warning before TILLER_GYBE_ZONE (170°)
   byTheLeeWarnMinDeg: 150,
 } as const;
@@ -168,3 +174,21 @@ export const HYDRO_TUNING = {
   wavePitchBaseDeg: 1.2, // guess: baseline swell pitch amplitude (deg)
   wavePitchPerMeterDeg: 1.6, // guess: additional pitch amplitude per meter significant wave height (deg/m)
 } as const;
+
+export const SIM_TIME_TUNING = {
+  tradeWindSimHoursPerSec: 0.008, // guess: 28.8x baseline on compressed 55 m/NM Trade-Wind routes so 5-6 kt feels ~0.85x water speed visually
+  croatia1To1SimHoursPerSec: 1 / 3600, // exact SI: 1.0x real-time on 1:1 (1852 m/NM) Croatian passages so 5-6 kt glides at true water m/s
+  physAccelTimeScale1x: 1.85, // guess: responsive 1x Newton-Euler F/m*dt inertia time scale (steady-state polars and 1:1 SOG m/s unchanged)
+  physAccelTimeScaleFast: 2.6, // guess: responsive multiplier at 10x/60x time compression
+  pureSailingForwardFadeMs: 0.12, // guess: linear drag fade threshold near 0 m/s preventing discrete drag overshoot past zero
+} as const;
+
+export const ENGINE_TUNING = {
+  neutralDeadbandPct: 4, // guess: throttle deadband [-4%..+4%] acting as neutral gear
+  maxAsternSpeedMs: 2.4, // guess: maximum engine-driven sternway (~4.66 kt) when reversing
+  asternTransomDragMult: 1.35, // guess: higher flat-transom/keel resistance multiplier when moving astern
+  reverseRudderFlowThresholdMs: -0.15, // guess: sternway threshold below which rudder steering direction reverses
+  outboardPropWashFactor: 0.78, // guess: vectored-outboard steerability authority at 100% throttle
+  inboardPropWashFactor: 0.48, // guess: fixed-shaft inboard prop-wash rudder factor at 100% throttle
+} as const;
+

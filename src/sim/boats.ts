@@ -100,6 +100,17 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
     hasStaysail: false,
     hasHardDodger: false,
     exteriorModelId: 'j80-hq',
+    engine: {
+      type: 'outboard',
+      name: 'Tohatsu 5 HP Outboard',
+      fuelLabel: 'Petrol',
+      maxPowerHp: 5,
+      maxThrustN: 780,
+      idleRpm: 1100,
+      maxRpm: 5200,
+      fuelBurnMaxLph: 2.1,
+      alternatorMaxWatts: 48,
+    },
     description:
       'Nimble, responsive 19-foot coastal sloop. Accelerates eagerly in light airs, tender in squalls—demands timely reefing and careful battery management.',
     delftHull: {
@@ -170,6 +181,17 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
     hasStaysail: false,
     hasHardDodger: false,
     exteriorModelId: 'sergei-hq',
+    engine: {
+      type: 'outboard',
+      name: 'Yamaha 8 HP Outboard',
+      fuelLabel: 'Petrol',
+      maxPowerHp: 8,
+      maxThrustN: 1280,
+      idleRpm: 1050,
+      maxRpm: 5000,
+      fuelBurnMaxLph: 3.1,
+      alternatorMaxWatts: 75,
+    },
     description:
       'Lapstrake clinker classic with a long keel and doghouse cabin. Sea-kindly motion in steep chop and forgiving directional tracking under tiller or windvane.',
     delftHull: {
@@ -240,6 +262,17 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
     hasStaysail: false,
     hasHardDodger: false,
     exteriorModelId: 'j80-hq',
+    engine: {
+      type: 'inboard',
+      name: 'Beta 20 HP Inboard Diesel',
+      fuelLabel: 'Diesel',
+      maxPowerHp: 20,
+      maxThrustN: 2650,
+      idleRpm: 850,
+      maxRpm: 3600,
+      fuelBurnMaxLph: 3.8,
+      alternatorMaxWatts: 480,
+    },
     description:
       'Proven Fastnet storm survivor with deep fin-and-skeg keel, high ballast ratio, and crisp upwind pointing ability across open ocean troughs.',
     delftHull: {
@@ -310,6 +343,17 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
     hasStaysail: true,
     hasHardDodger: false,
     exteriorModelId: 'sergei-hq',
+    engine: {
+      type: 'inboard',
+      name: 'Nanni 35 HP Inboard Diesel',
+      fuelLabel: 'Diesel',
+      maxPowerHp: 35,
+      maxThrustN: 4500,
+      idleRpm: 800,
+      maxRpm: 3400,
+      fuelBurnMaxLph: 5.4,
+      alternatorMaxWatts: 680,
+    },
     description:
       'Iconic British bluewater cutter with encapsulated long keel, inner staysail for storm balance, deep-freeze galley, and twin solar arch for the Great Capes.',
     delftHull: {
@@ -380,6 +424,17 @@ export const BOAT_SPECS: Record<BoatId, BoatSpec> = {
     hasStaysail: true,
     hasHardDodger: true,
     exteriorModelId: 'sergei-hq',
+    engine: {
+      type: 'inboard',
+      name: 'Volvo Penta D2-55 Inboard',
+      fuelLabel: 'Diesel',
+      maxPowerHp: 55,
+      maxThrustN: 6600,
+      idleRpm: 750,
+      maxRpm: 3200,
+      fuelBurnMaxLph: 7.8,
+      alternatorMaxWatts: 960,
+    },
     description:
       'Swedish center-cockpit circumnavigator featuring a fixed hard dodger, heavy cutter rig, massive tankage, and high solar autonomy for multi-week crossings.',
     delftHull: {

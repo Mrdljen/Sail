@@ -5,7 +5,7 @@ import {
   croatiaPassageIsOnLand,
   croatiaSceneClearanceM,
 } from '../world/croatiaCoast.js';
-import { PASSAGE_NM_TO_WORLD_M } from '../world/navigationTerrain';
+import { CROATIA_NM_TO_WORLD_M, PASSAGE_NM_TO_WORLD_M } from '../world/navigationTerrain';
 import { sampleSpectralHeight, type WindSeaFieldState } from '../sim/oceanConfig';
 import { getRawBoatDimensions, loadSanitizedGltfTemplate } from './boatBuilder';
 import { placeCoastalAsset } from './coastalAssets';
@@ -397,31 +397,35 @@ export function createAdriaticTrafficSystem(
     configuredRouteKey = routeKey;
     const rng = seededRng(20261201);
 
+    const isCroatia = Boolean(croatiaFrame);
+    const nmToM = isCroatia ? CROATIA_NM_TO_WORLD_M : PASSAGE_NM_TO_WORLD_M;
+    const minPlayerDistM = isCroatia ? 130 : 70;
+
     const toSceneFromPassageNm = (xNm: number, zNm: number): { x: number; z: number } => {
       if (croatiaFrame) {
         return {
-          x: (xNm * croatiaFrame.forward.east + zNm * croatiaFrame.left.east) * PASSAGE_NM_TO_WORLD_M,
-          z: -(xNm * croatiaFrame.forward.north + zNm * croatiaFrame.left.north) * PASSAGE_NM_TO_WORLD_M,
+          x: (xNm * croatiaFrame.forward.east + zNm * croatiaFrame.left.east) * nmToM,
+          z: -(xNm * croatiaFrame.forward.north + zNm * croatiaFrame.left.north) * nmToM,
         };
       }
       return {
-        x: xNm * PASSAGE_NM_TO_WORLD_M,
-        z: zNm * PASSAGE_NM_TO_WORLD_M,
+        x: xNm * nmToM,
+        z: zNm * nmToM,
       };
     };
 
     const isWaterClear = (xNm: number, zNm: number, kind: TrafficVesselKind): boolean => {
       const distPlayerM = Math.hypot(
-        (xNm - playerInitXNm) * PASSAGE_NM_TO_WORLD_M,
-        (zNm - playerInitZNm) * PASSAGE_NM_TO_WORLD_M,
+        (xNm - playerInitXNm) * nmToM,
+        (zNm - playerInitZNm) * nmToM,
       );
-      if (distPlayerM < 70) return false;
+      if (distPlayerM < minPlayerDistM) return false;
       if (!croatiaFrame) {
         return xNm >= 2.2 && xNm <= totalDistanceNm - 2.2;
       }
       if (croatiaPassageIsOnLand(croatiaFrame, xNm, zNm)) return false;
-      const minClearM = kind === 'ferry' ? 95 : 58;
-      if (croatiaSceneClearanceM(croatiaFrame, xNm, zNm, PASSAGE_NM_TO_WORLD_M) < minClearM) {
+      const minClearM = kind === 'ferry' ? 140 : 85;
+      if (croatiaSceneClearanceM(croatiaFrame, xNm, zNm, nmToM) < minClearM) {
         return false;
       }
       const minDepthM = kind === 'ferry' ? 6 : 3;
@@ -433,23 +437,27 @@ export function createAdriaticTrafficSystem(
 
     for (let i = 0; i < vessels.length; i += 1) {
       const v = vessels[i];
-      // Place the first ~12 vessels inside the immediate starting channel & bays so the sea is visibly lively on launch
-      const nearStart = i < 12;
+      // Place the first ~16 vessels inside the immediate starting channel & bays so the sea is visibly lively on launch
+      const nearStart = i < 16;
       let placed = false;
 
-      for (let attempt = 0; attempt < 48; attempt += 1) {
+      for (let attempt = 0; attempt < 56; attempt += 1) {
         const xNm = nearStart
-          ? playerInitXNm - 2.5 + rng() * Math.min(totalDistanceNm, 28)
+          ? playerInitXNm + (rng() - 0.18) * (isCroatia ? 7.5 : 28)
           : rng() * totalDistanceNm;
         const zNm = nearStart
-          ? playerInitZNm + (rng() - 0.5) * 26
-          : (rng() - 0.5) * 44;
+          ? playerInitZNm + (rng() - 0.5) * (isCroatia ? 6.5 : 26)
+          : (rng() - 0.5) * (isCroatia ? 14 : 44);
 
         if (!isWaterClear(xNm, zNm, v.kind)) continue;
 
         const headingLocal = rng() * Math.PI * 2;
-        const legLenM = v.isAnchored ? 0 : (v.kind === 'ferry' ? 420 : 260) + rng() * 480;
-        const legLenNm = legLenM / PASSAGE_NM_TO_WORLD_M;
+        const legLenM = v.isAnchored
+          ? 0
+          : isCroatia
+            ? (v.kind === 'ferry' ? 950 : 350) + rng() * 850
+            : (v.kind === 'ferry' ? 420 : 260) + rng() * 480;
+        const legLenNm = legLenM / nmToM;
         const dXNm = Math.cos(headingLocal) * legLenNm;
         const dZNm = Math.sin(headingLocal) * legLenNm;
 
@@ -517,7 +525,7 @@ export function createAdriaticTrafficSystem(
 
       // Cull update math for very distant vessels beyond fog horizon
       const distSq = localX * localX + localZ * localZ;
-      if (distSq > 5500 * 5500) {
+      if (distSq > 18000 * 18000) {
         v.root.position.set(localX, -10, localZ);
         continue;
       }
@@ -553,7 +561,7 @@ export function createAdriaticTrafficSystem(
       v.hullPivot.rotation.set(pitchOsc, 0, rollOsc + sailHeel);
 
       if (v.wakeMesh) {
-        v.wakeMesh.visible = distSq < 2600 * 2600;
+        v.wakeMesh.visible = distSq < 4500 * 4500;
       }
     }
     void croatiaFrame;

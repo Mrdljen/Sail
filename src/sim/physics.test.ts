@@ -14,12 +14,15 @@ import {
   FIXED_PHYSICS_DT,
   getOptimalSheetPct,
   getRealismProfile,
+  getSimHoursPerRealSec,
   migrateSaveState,
   resolveDistressRecovery,
+  setManualWeatherWind,
   settlePassageCompletion,
   simulateWatchSleep,
   stepSimulation,
   switchOrPurchaseBoat,
+  toggleMainsail,
   topUpLockerForPassage,
   updateAnchorAndTide,
   updateVesselCfg,
@@ -30,8 +33,9 @@ import {
   createInitialWindSeaState,
 } from './oceanConfig';
 import { BOAT_ORDER, BOAT_SPECS, generatePortContracts } from './boats';
-import { evaluateFoilCoefficients } from './foilPhysics';
+import { evaluateFoilCoefficients, KTS_TO_MS } from './foilPhysics';
 import { buildNmeaSentences } from './nmea';
+import { CROATIA_NM_TO_WORLD_M, PASSAGE_NM_TO_WORLD_M } from '../world/navigationTerrain';
 import { generateIntermediateAnchorages, HANDCRAFTED_HUBS } from './worldHubs';
 
 test('apparent wind rotates forward and increases when sailing upwind vs running', () => {
@@ -164,12 +168,13 @@ test('Fixed-timestep determinism & v1 save migration restores boat model mapping
   assert.equal(zadarKornati.passage.totalDistanceNm, 24);
 });
 
-test('Croatian ports stay in their 7-port regional network for expeditions and EMODnet depths', () => {
+test('Croatian ports stay in their 8-port regional network for expeditions and EMODnet depths', () => {
   const contracts = generatePortContracts('croatia-zadar', 'croatia-dubrovnik', 'elan-19');
   const croatianHubIds = new Set([
     'croatia-zadar',
     'croatia-kornati',
     'croatia-sibenik',
+    'croatia-skradin',
     'croatia-split',
     'croatia-hvar',
     'croatia-korcula',
@@ -186,7 +191,7 @@ test('Croatian ports stay in their 7-port regional network for expeditions and E
 
   // Every directed Croatian passage starts in water and sails forward cleanly without immediate grounding
   const croatiaHubs = HANDCRAFTED_HUBS.filter((h) => h.routeNetwork === 'croatia-adriatic');
-  assert.equal(croatiaHubs.length, 7);
+  assert.equal(croatiaHubs.length, 8);
   for (const from of croatiaHubs) {
     for (const to of croatiaHubs) {
       if (from.id === to.id) continue;
@@ -202,13 +207,15 @@ test('Croatian ports stay in their 7-port regional network for expeditions and E
   const zadar = croatiaHubs.find((h) => h.id === 'croatia-zadar')!;
   const split = croatiaHubs.find((h) => h.id === 'croatia-split')!;
   let grounded = createInitialSimulationState('elan-19', zadar, split);
-  grounded.passage.xNm = 5.49;
+  grounded.passage.xNm = 5.45; // ~33 m off Zadar island shore edge (xNm ~ 5.47) at 1:1 scale
   grounded.passage.zNm = 0;
-  grounded.headingDeg = 125; // drive toward island boundary at xNm ~ 5.5
+  grounded.headingDeg = 125; // drive toward island boundary
   grounded.surgeVelMs = 2.8;
   grounded.boatSpeedKts = 5.4;
   grounded.timeCompression = 10;
-  grounded = stepSimulation(grounded, 0.25);
+  for (let i = 0; i < 20 && grounded.passage.groundingCount === 0; i++) {
+    grounded = stepSimulation(grounded, 0.25);
+  }
   assert.ok(grounded.passage.groundingCount > 0, 'Vessel detects shoreline grounding on contact');
   assert.ok(grounded.surgeVelMs <= 0.35 + 1e-6, 'Impact damps speed safely without negative/locked glitch');
 
@@ -497,4 +504,210 @@ test('Guided Voyage Locker flags shortages, tops up tanks/food/LPG, and lags win
   const turnDiff = Math.abs(((ang1 - ang0 + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
   assert.ok(turnDiff <= 0.015 + 1e-6, `Expected <= 0.015 rad/s lag cap, got ${turnDiff}`);
   assert.ok(computeBeaufortWindSeaGain(28) > computeBeaufortWindSeaGain(8));
+});
+
+test('Zero backward sailing invariant across all 5 vessels, wind angles, and squall waves', () => {
+  const headingOffsets = [0, 38, 90, 175]; // In irons, close-hauled, beam reach, deep broad reach
+  for (const id of BOAT_ORDER) {
+    for (const offset of headingOffsets) {
+      for (const squall of [false, true]) {
+        let s = createInitialSimulationState(id);
+        s.simRealism = 1.0;
+        s.headingDeg = (s.weather.trueWindDirDeg + offset) % 360;
+        s.autopilotMode = 'compass';
+        s.autopilotTargetDeg = s.headingDeg;
+        s.surgeVelMs = offset === 0 ? 1.8 : 0.4;
+        s.boatSpeedKts = s.surgeVelMs * 1.943844;
+        if (squall) {
+          s.weather.phase = 'squall';
+          s.weather.trueWindSpeedKts = 34;
+          s.weather.gustSpeedKts = 38;
+          s.weather.waveHeightM = 3.2;
+        }
+        for (const engineOn of [false, true]) {
+          let runState = {
+            ...s,
+            engine: { ...s.engine, running: engineOn, throttlePct: 0 },
+          };
+          const stepCount = offset === 0 && !squall ? 900 : 180;
+          for (let i = 0; i < stepCount; i++) {
+            runState = stepSimulation(runState, FIXED_PHYSICS_DT);
+            assert.ok(
+              runState.surgeVelMs >= 0,
+              `${id} offset=${offset} squall=${squall} engineOn=${engineOn} went negative (${runState.surgeVelMs}) at tick ${i}`,
+            );
+          }
+          if (offset === 0 && !squall) {
+            assert.ok(
+              runState.surgeVelMs < 0.15,
+              `${id} in irons should bleed headway forward toward 0 without reversing (got ${runState.surgeVelMs})`,
+            );
+          }
+        }
+      }
+    }
+  }
+});
+
+test('1:1 Croatia visual scene speed matches Trade-Wind routes (~2.0-3.8 m/s at 1x, no 70+ m/s surge)', () => {
+  const split = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-split')!;
+  const hvar = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-hvar')!;
+  const lanzarote = HANDCRAFTED_HUBS.find((h) => h.id === 'lanzarote')!;
+  const laGomera = HANDCRAFTED_HUBS.find((h) => h.id === 'la-gomera')!;
+
+  let croatia1x = createInitialSimulationState('contessa-32', split, hvar);
+  croatia1x.surgeVelMs = 2.8;
+  croatia1x.boatSpeedKts = 2.8 * 1.943844;
+  croatia1x.timeCompression = 1;
+  const xStartC = croatia1x.passage.xNm;
+  const zStartC = croatia1x.passage.zNm;
+  for (let i = 0; i < 60; i++) croatia1x = stepSimulation(croatia1x, FIXED_PHYSICS_DT); // 1 real second
+  const croatiaWorldSpeedMs =
+    Math.hypot(croatia1x.passage.xNm - xStartC, croatia1x.passage.zNm - zStartC) * CROATIA_NM_TO_WORLD_M;
+  assert.ok(
+    croatiaWorldSpeedMs >= 1.8 && croatiaWorldSpeedMs <= 4.2,
+    `1:1 Croatia 1x visual scene speed must be real-time (~2.8 m/s), got ${croatiaWorldSpeedMs.toFixed(2)} m/s`,
+  );
+
+  let croatia10x = { ...croatia1x, timeCompression: 10 as 1 | 10 | 60 };
+  const xStartC10 = croatia10x.passage.xNm;
+  const zStartC10 = croatia10x.passage.zNm;
+  for (let i = 0; i < 60; i++) croatia10x = stepSimulation(croatia10x, FIXED_PHYSICS_DT);
+  const croatia10xWorldSpeedMs =
+    Math.hypot(croatia10x.passage.xNm - xStartC10, croatia10x.passage.zNm - zStartC10) * CROATIA_NM_TO_WORLD_M;
+  assert.ok(
+    croatia10xWorldSpeedMs > croatiaWorldSpeedMs * 8 && croatia10xWorldSpeedMs < 45,
+    `1:1 Croatia 10x speed should scale ~10x (got ${croatia10xWorldSpeedMs.toFixed(2)} m/s)`,
+  );
+
+  let trade1x = createInitialSimulationState('contessa-32', lanzarote, laGomera);
+  trade1x.surgeVelMs = 2.8;
+  trade1x.boatSpeedKts = 2.8 * 1.943844;
+  trade1x.timeCompression = 1;
+  const xStartT = trade1x.passage.xNm;
+  const zStartT = trade1x.passage.zNm;
+  for (let i = 0; i < 60; i++) trade1x = stepSimulation(trade1x, FIXED_PHYSICS_DT);
+  const tradeWorldSpeedMs =
+    Math.hypot(trade1x.passage.xNm - xStartT, trade1x.passage.zNm - zStartT) * PASSAGE_NM_TO_WORLD_M;
+  assert.ok(
+    tradeWorldSpeedMs >= 1.8 && tradeWorldSpeedMs <= 4.2,
+    `Trade-Wind 1x visual scene speed should remain ~2.4 m/s, got ${tradeWorldSpeedMs.toFixed(2)} m/s`,
+  );
+
+  assert.ok(
+    getSimHoursPerRealSec(split.id, hvar.id, 1) < getSimHoursPerRealSec(lanzarote.id, laGomera.id, 1),
+    '1:1 Croatia sim clock is real-time 1/3600 hr/s vs compressed Trade-Wind 0.008 hr/s',
+  );
+});
+
+test('Wind speed strictly governs STW and manualWindHold preserves user wind settings', () => {
+  const split = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-split')!;
+  const hvar = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-hvar')!;
+  const runAtWind = (twsKts: number, ticks = 1800) => {
+    let s = createInitialSimulationState('elan-19', split, hvar);
+    s.simRealism = 1.0; // Full Sim (no ghost drive)
+    s.autopilotMode = 'compass';
+    s.autopilotTargetDeg = s.headingDeg;
+    s = setManualWeatherWind(s, { trueWindSpeedKts: twsKts, manualWindHold: true });
+    for (let i = 0; i < ticks; i++) {
+      s = stepSimulation(s, FIXED_PHYSICS_DT);
+    }
+    return s;
+  };
+
+  const zeroWind40s = runAtWind(0, 2400);
+  assert.equal(zeroWind40s.weather.manualWindHold, true);
+  assert.equal(zeroWind40s.weather.trueWindSpeedKts, 0, 'Manual wind 0 kt must not be overwritten by forecast');
+  assert.ok(
+    zeroWind40s.boatSpeedKts < 1.15,
+    `0 kt wind under sail must decelerate well below 1.15 kt within 40s, got ${zeroWind40s.boatSpeedKts.toFixed(2)} kt`,
+  );
+  const zeroWind120s = runAtWind(0, 7200);
+  assert.ok(
+    zeroWind120s.boatSpeedKts < 0.45,
+    `0 kt wind under sail continues decelerating toward 0 kt (<0.45 kt by 120s), got ${zeroWind120s.boatSpeedKts.toFixed(2)} kt`,
+  );
+
+  const wind6 = runAtWind(6, 1500);
+  const wind15 = runAtWind(15, 1500);
+  const wind24 = runAtWind(24, 1500);
+  assert.equal(wind6.weather.trueWindSpeedKts, 6);
+  assert.equal(wind15.weather.trueWindSpeedKts, 15);
+  assert.equal(wind24.weather.trueWindSpeedKts, 24);
+  assert.ok(wind6.boatSpeedKts > 1.5 && wind6.boatSpeedKts < wind15.boatSpeedKts, `Expected 6 kt STW < 15 kt STW (${wind6.boatSpeedKts.toFixed(2)} vs ${wind15.boatSpeedKts.toFixed(2)})`);
+  assert.ok(wind15.boatSpeedKts < wind24.boatSpeedKts, `Expected 15 kt STW < 24 kt STW (${wind15.boatSpeedKts.toFixed(2)} vs ${wind24.boatSpeedKts.toFixed(2)})`);
+});
+
+test('Bare poles (dropped main + furled jib) produces zero drive and over-eased luffing slows vessel', () => {
+  const split = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-split')!;
+  const hvar = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-hvar')!;
+
+  // 1. Bare poles -> 0 drive and coast down monotonically toward 0 kt even in 16 kt wind
+  let bare = createInitialSimulationState('elan-19', split, hvar);
+  bare.simRealism = 1.0;
+  bare = setManualWeatherWind(bare, { trueWindSpeedKts: 16, manualWindHold: true });
+  bare = toggleMainsail(bare); // Drop main
+  bare = { ...bare, jibDeployed: false, autopilotMode: 'compass', autopilotTargetDeg: bare.headingDeg };
+  assert.equal(bare.mainDeployed, false);
+  const bareForces = computeSailForces(bare, bare.apparentWindAngleDeg, bare.apparentWindSpeedKts);
+  assert.equal(bareForces.fDriveN, 0, 'Bare poles must generate zero sail drive force');
+  let prevKts = bare.boatSpeedKts;
+  for (let i = 0; i < 2400; i++) {
+    bare = stepSimulation(bare, FIXED_PHYSICS_DT);
+    assert.ok(bare.boatSpeedKts <= prevKts + 1e-6, 'Bare poles must decelerate monotonically');
+    prevKts = bare.boatSpeedKts;
+  }
+  assert.ok(
+    bare.boatSpeedKts < 1.2,
+    `Bare poles should bleed off speed well below 1.2 kt in 40s, got ${bare.boatSpeedKts.toFixed(2)} kt`,
+  );
+  for (let i = 0; i < 4800; i++) {
+    bare = stepSimulation(bare, FIXED_PHYSICS_DT);
+  }
+  assert.ok(
+    bare.boatSpeedKts < 0.45,
+    `Bare poles should continue bleeding toward 0 kt (<0.45 kt by 120s), got ${bare.boatSpeedKts.toFixed(2)} kt`,
+  );
+
+  // 2. Over-eased mainsheet & jibsheet (5%) luffs and slows sharply relative to optimal trim
+  let opt = createInitialSimulationState('elan-19', split, hvar);
+  opt.simRealism = 1.0;
+  opt.autopilotMode = 'compass';
+  opt.autopilotTargetDeg = opt.headingDeg;
+  opt = setManualWeatherWind(opt, { trueWindSpeedKts: 14, trueWindDirDeg: 270, manualWindHold: true });
+  const optPct = getOptimalSheetPct(Math.abs(opt.apparentWindAngleDeg));
+  opt = { ...opt, mainsheetPct: optPct, jibsheetPct: optPct };
+
+  let eased = { ...opt, mainsheetPct: 5, jibsheetPct: 5 };
+  for (let i = 0; i < 1200; i++) {
+    opt = stepSimulation(opt, FIXED_PHYSICS_DT);
+    eased = stepSimulation(eased, FIXED_PHYSICS_DT);
+  }
+  assert.equal(eased.isLuffing, true);
+  assert.ok(
+    eased.boatSpeedKts < opt.boatSpeedKts * 0.72,
+    `Severe over-easing (5%) must significantly reduce STW (${eased.boatSpeedKts.toFixed(2)} vs ${opt.boatSpeedKts.toFixed(2)} kt)`,
+  );
+});
+
+test('1:1 Croatia world movement rate equals exact SI SOG (m/s) with zero hidden boost', () => {
+  const split = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-split')!;
+  const hvar = HANDCRAFTED_HUBS.find((h) => h.id === 'croatia-hvar')!;
+  let s = createInitialSimulationState('contessa-32', split, hvar);
+  s.timeCompression = 1;
+  s.autopilotMode = 'compass';
+  s.autopilotTargetDeg = s.headingDeg;
+  const x0 = s.passage.xNm;
+  const z0 = s.passage.zNm;
+  let sogSum = 0;
+  for (let i = 0; i < 60; i++) {
+    s = stepSimulation(s, FIXED_PHYSICS_DT);
+    sogSum += s.sogKts ?? s.boatSpeedKts;
+  }
+  const meanSogMs = (sogSum / 60) * KTS_TO_MS;
+  const actualWorldDistM = Math.hypot(s.passage.xNm - x0, s.passage.zNm - z0) * CROATIA_NM_TO_WORLD_M;
+  assert.ok(
+    Math.abs(actualWorldDistM - meanSogMs) < 0.08,
+    `1s world displacement (${actualWorldDistM.toFixed(3)} m) must match mean SOG (${meanSogMs.toFixed(3)} m/s)`,
+  );
 });

@@ -51,8 +51,8 @@ export interface UltraOceanWeatherParams {
 export const N_SPECTRAL_WAVES = 24;
 export const N_SWELL_WAVES = 8;
 export const SPECTRAL_WIND_ANGLE = 0.28;
-export const SPECTRAL_WIND_SPEED = 10.5;
-export const SPECTRAL_TARGET_SIGMA = 0.72;
+export const SPECTRAL_WIND_SPEED = 8.0;
+export const SPECTRAL_TARGET_SIGMA = 0.64;
 export const SPECTRAL_REF_HEIGHT = SPECTRAL_TARGET_SIGMA * 2.0;
 
 function mulberry32(seed: number): () => number {
@@ -68,7 +68,7 @@ function mulberry32(seed: number): () => number {
 
 /**
  * Deterministic 24-component Phillips wind-wave Gerstner spectrum split into:
- * - Waves 0..7: Slow regional offshore Swell (world-frame)
+ * - Waves 0..7: Coastal/offshore Swell (world-frame)
  * - Waves 8..23: Boat-centered Beaufort Wind-Sea aligned smoothly to local true wind direction
  *
  * Ported from drift/js/waves.js (MIT License, Copyright 2026 Christian Pasín Rey)
@@ -82,8 +82,8 @@ export function buildSpectralWaves(): {
   const rng = mulberry32(20260609);
   const g = 9.81;
   const Lw = (SPECTRAL_WIND_SPEED * SPECTRAL_WIND_SPEED) / g;
-  const Lmin = 5.5;
-  const Lmax = 115.0;
+  const Lmin = 3.8;
+  const Lmax = 84.0;
   let sigma2 = 0;
 
   const waves: SpectralWave[] = [];
@@ -160,7 +160,7 @@ export function createInitialWindSeaState(
  * gale Bora / squalls reach ~1.75x.
  */
 export function computeBeaufortWindSeaGain(trueWindSpeedKts: number): number {
-  return THREE.MathUtils.clamp(0.38 + trueWindSpeedKts / 21.0, 0.35, 1.78);
+  return THREE.MathUtils.clamp(0.18 + trueWindSpeedKts / 19.0, 0.15, 1.75);
 }
 
 /**
@@ -252,7 +252,7 @@ export function sampleGerstnerMotion(
   hullHalfLen = 3.2,
   windSea?: WindSeaFieldState,
 ): { heaveM: number; pitchRad: number; rollRad: number } {
-  const waveScale = THREE.MathUtils.clamp(waveHeightM, 0.25, 3.6) * 0.48;
+  const waveScale = THREE.MathUtils.clamp(waveHeightM, 0.05, 3.6) * 0.44;
   const hRad = THREE.MathUtils.degToRad(headingDeg);
   const fwdX = Math.sin(hRad);
   const fwdZ = -Math.cos(hRad);
@@ -321,7 +321,7 @@ export function deriveUltraOceanWeatherParams(
   depthM: number,
   windSea?: WindSeaFieldState,
 ): UltraOceanWeatherParams {
-  const windSpeed = THREE.MathUtils.clamp(weather.trueWindSpeedKts * 0.514444, 1.5, 24.0);
+  const windSpeed = THREE.MathUtils.clamp(weather.trueWindSpeedKts * 0.514444, 0.8, 24.0);
   // Wind blowing FROM trueWindDirDeg travels TOWARD (trueWindDirDeg + 180).
   const targetDir = (weather.trueWindDirDeg + 90) % 360;
   const smoothedDir = windSea
@@ -330,11 +330,11 @@ export function deriveUltraOceanWeatherParams(
   const windDirection = smoothedDir;
   const swellDirection = (THREE.MathUtils.radToDeg(SPECTRAL_WIND_ANGLE) + 360) % 360;
 
-  const waveHeight = THREE.MathUtils.clamp(weather.waveHeightM, 0.25, 4.5);
-  const waveScale = THREE.MathUtils.clamp(0.45 + waveHeight * 0.36, 0.38, 1.95);
-  const swellScale = THREE.MathUtils.clamp(0.38 + waveHeight * 0.24, 0.35, 1.25);
-  const swellWindSpeed = THREE.MathUtils.clamp(4.5 + waveHeight * 1.9, 4.0, 14.5);
-  const choppiness = THREE.MathUtils.clamp(0.58 + (waveHeight - 0.5) * 0.14, 0.52, 1.05);
+  const waveHeight = THREE.MathUtils.clamp(weather.waveHeightM, 0.05, 4.5);
+  const waveScale = THREE.MathUtils.clamp(0.18 + waveHeight * 0.42, 0.14, 1.85);
+  const swellScale = THREE.MathUtils.clamp(0.14 + waveHeight * 0.28, 0.12, 1.15);
+  const swellWindSpeed = THREE.MathUtils.clamp(3.0 + waveHeight * 1.8, 2.8, 12.5);
+  const choppiness = THREE.MathUtils.clamp(0.45 + (waveHeight - 0.3) * 0.15, 0.40, 0.98);
   const shoalMix = THREE.MathUtils.clamp(1 - (depthM - 4) / 36, 0, 1);
   const squallMix = THREE.MathUtils.clamp(weather.cloudCover, 0, 1);
   const windSeaGain = windSea?.windSeaGain ?? computeBeaufortWindSeaGain(weather.trueWindSpeedKts);

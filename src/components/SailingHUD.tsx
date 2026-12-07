@@ -7,6 +7,7 @@ import {
   Eye,
   Map,
   Pause,
+  Power,
   Radio,
   Settings,
   Sun,
@@ -61,15 +62,23 @@ interface SailingHUDProps {
   onSteerStep: (deltaDeg: number) => void;
   onSetMainsheet: (pct: number) => void;
   onSetJibsheet: (pct: number) => void;
+  onToggleMainsail: () => void;
   onToggleJib: () => void;
   onToggleStaysail: () => void;
   onSetReef: (level: ReefLevel) => void;
   onSetSimRealism: (val: number) => void;
   onSetAutopilot: (mode: AutopilotMode) => void;
   onSetTimeCompression: (speed: 1 | 10 | 60) => void;
+  onSetManualWind: (patch: {
+    trueWindSpeedKts?: number;
+    trueWindDirDeg?: number;
+    manualWindHold?: boolean;
+  }) => void;
   onSleepWatch: (hours: number) => void;
   onTriggerSquallDemo: () => void;
   onToggleElectrical: (key: 'navLights' | 'cabinLights' | 'vhfRadio' | 'instruments' | 'fridgeOn' | 'bilgePump') => void;
+  onToggleEngine: () => void;
+  onSetEngineThrottle: (throttlePct: number) => void;
   onToggleAnchor: () => void;
   onSetRodeLength: (meters: number) => void;
   onCompletePassage: () => void;
@@ -101,15 +110,19 @@ export function SailingHUD({
   onSteerStep,
   onSetMainsheet,
   onSetJibsheet,
+  onToggleMainsail,
   onToggleJib,
   onToggleStaysail,
   onSetReef,
   onSetSimRealism,
   onSetAutopilot,
   onSetTimeCompression,
+  onSetManualWind,
   onSleepWatch,
   onTriggerSquallDemo,
   onToggleElectrical,
+  onToggleEngine,
+  onSetEngineThrottle,
   onToggleAnchor,
   onSetRodeLength,
   onCompletePassage,
@@ -127,11 +140,11 @@ export function SailingHUD({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 md:p-4">
-      <div className="flex flex-col gap-2 w-full">
+      <div className="flex flex-col gap-2 w-full shrink-0">
         {/* Top Row: Compact Telemetry Strip (Left) + Utility Controls (Right) */}
         <div className="flex flex-wrap xl:flex-nowrap items-start justify-between gap-2">
           {/* Top-Left Instrument Readout */}
-          <div className="pointer-events-auto bg-slate-950/90 border border-slate-700/70 rounded-xl px-3 py-1.5 shadow-xl max-w-[610px] shrink">
+          <div className="pointer-events-auto bg-slate-950/90 border border-slate-700/70 rounded-xl px-3 py-1.5 shadow-xl max-w-[660px] shrink">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <div>
               <div className="text-[10px] uppercase tracking-wider text-slate-400">Vessel</div>
@@ -147,10 +160,20 @@ export function SailingHUD({
               <div className="text-[10px] uppercase tracking-wider text-slate-400">STW / SOG</div>
               <div className="font-mono-tabular text-base font-semibold text-amber-400">
                 {sim.electrical.instruments
-                  ? `${sim.boatSpeedKts.toFixed(1)} / ${(sim.sogKts ?? sim.boatSpeedKts).toFixed(1)} kt`
+                  ? `${sim.surgeVelMs < -0.15 ? 'REV ' : ''}${sim.boatSpeedKts.toFixed(1)} / ${(sim.sogKts ?? sim.boatSpeedKts).toFixed(1)} kt`
                   : '--'}
               </div>
             </div>
+            {sim.engine?.running && (
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-emerald-400">
+                  {spec.engine.type === 'outboard' ? 'Outboard' : 'Diesel'}
+                </div>
+                <div className="font-mono-tabular text-sm font-semibold text-emerald-300 whitespace-nowrap">
+                  {sim.engine.rpm} RPM
+                </div>
+              </div>
+            )}
             <div>
               <div className="text-[10px] uppercase tracking-wider text-slate-400">Wind (AWA / TWS)</div>
               <div className="font-mono-tabular text-sm font-medium text-sky-300">
@@ -231,6 +254,7 @@ export function SailingHUD({
                 { id: 'third-person', label: '3rd Person' },
                 { id: 'first-person-helm', label: 'Helm' },
                 { id: 'first-person-cabin', label: 'Cabin' },
+                { id: 'free-fly', label: 'Free Cam' },
               ] as Array<{ id: CameraViewMode; label: string }>
             ).map((cam) => (
               <button
@@ -428,50 +452,59 @@ export function SailingHUD({
             </div>
           )}
         </div>
+        </div>
       </div>
 
-        <div className="pointer-events-none flex flex-col items-end gap-1.5 w-full">
-          {cameraMode === 'first-person-cabin' && (
-            <div
-              className="pointer-events-auto flex items-center gap-1 bg-slate-950/92 border border-slate-700/75 rounded-lg p-1 shadow-xl"
-              role="group"
-              aria-label="Cabin Walk Stations"
-            >
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 px-1.5">
-                Walk Cabin
-              </span>
-              {(
-                [
-                  { id: 'companionway', label: 'Companionway' },
-                  { id: 'salon', label: 'Salon' },
-                  { id: 'nav-station', label: 'Nav Station' },
-                ] as Array<{ id: CabinStation; label: string }>
-              ).map((st) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => onSelectCabinStation(st.id)}
-                  className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    cabinStation === st.id
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                  }`}
-                >
-                  {st.label}
-                </button>
-              ))}
-            </div>
-          )}
-          <SailingInstrumentPanel
-            data={instrumentData}
-            collapsed={instrumentsCollapsed}
-            onToggleCollapse={() => setInstrumentsCollapsed((prev) => !prev)}
-            onSteerStep={onSteerStep}
-            onSetMainsheet={onSetMainsheet}
-            onSetJibsheet={onSetJibsheet}
-            onSetAutopilot={onSetAutopilot}
-          />
-        </div>
+      {/* Right-side Floating Instrument Panel & Mode Hints (positioned independently so bottom dock never clips) */}
+      <div className="fixed top-[66px] right-3 md:right-4 z-10 pointer-events-none flex flex-col items-end gap-1.5">
+        {cameraMode === 'free-fly' && (
+          <div
+            data-testid="freecam-hint"
+            className="pointer-events-auto hidden sm:flex items-center bg-slate-950/92 border border-amber-500/60 rounded-lg px-2.5 py-1 text-[11px] text-amber-200 shadow-lg whitespace-nowrap"
+          >
+            Free Cam: WASD/Arrows move · Drag look · Space/E up · C/Q down · Shift 4× · Wheel speed
+          </div>
+        )}
+        {cameraMode === 'first-person-cabin' && (
+          <div
+            className="pointer-events-auto flex items-center gap-1 bg-slate-950/92 border border-slate-700/75 rounded-lg p-1 shadow-xl"
+            role="group"
+            aria-label="Cabin Walk Stations"
+          >
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 px-1.5">
+              Walk Cabin
+            </span>
+            {(
+              [
+                { id: 'companionway', label: 'Companionway' },
+                { id: 'salon', label: 'Salon' },
+                { id: 'nav-station', label: 'Nav Station' },
+              ] as Array<{ id: CabinStation; label: string }>
+            ).map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => onSelectCabinStation(st.id)}
+                className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  cabinStation === st.id
+                    ? 'bg-sky-500 text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <SailingInstrumentPanel
+          data={instrumentData}
+          collapsed={instrumentsCollapsed}
+          onToggleCollapse={() => setInstrumentsCollapsed((prev) => !prev)}
+          onSteerStep={onSteerStep}
+          onSetMainsheet={onSetMainsheet}
+          onSetJibsheet={onSetJibsheet}
+          onSetAutopilot={onSetAutopilot}
+        />
       </div>
 
       <SailingLessonCard sim={sim} />
@@ -564,9 +597,9 @@ export function SailingHUD({
         </button>
 
         {!dockCollapsed && (
-          <div className="pointer-events-auto w-full max-w-4xl bg-slate-950/92 border border-slate-700/80 rounded-xl shadow-2xl overflow-hidden">
+          <div className="pointer-events-auto w-full max-w-5xl bg-slate-950/92 border border-slate-700/80 rounded-xl shadow-2xl overflow-hidden">
             {/* Tab Bar + Quick Status */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-slate-800 bg-slate-900/60">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 border-b border-slate-800 bg-slate-900/60">
               <div className="flex items-center gap-1" role="tablist" aria-label="Vessel Control Sections">
                 {(
                   [
@@ -620,14 +653,18 @@ export function SailingHUD({
             </div>
 
             {/* Tab Content */}
-            <div className="p-4">
+            <div className="p-3">
               {activeTab === 'helm' && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-center">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
                   {/* Rudder & Reefing */}
-                  <div className="lg:col-span-4 space-y-2.5 min-w-0">
+                  <div className="lg:col-span-3 space-y-2.5 min-w-0">
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
+                        onPointerDown={() => onHoldSteer(-1)}
+                        onPointerUp={() => onHoldSteer(0)}
+                        onPointerLeave={() => onHoldSteer(0)}
+                        onPointerCancel={() => onHoldSteer(0)}
                         onClick={() => onSteerStep(-8)}
                         className="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 cursor-pointer"
                       >
@@ -635,6 +672,10 @@ export function SailingHUD({
                       </button>
                       <button
                         type="button"
+                        onPointerDown={() => onHoldSteer(1)}
+                        onPointerUp={() => onHoldSteer(0)}
+                        onPointerLeave={() => onHoldSteer(0)}
+                        onPointerCancel={() => onHoldSteer(0)}
                         onClick={() => onSteerStep(8)}
                         className="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 cursor-pointer"
                       >
@@ -643,15 +684,30 @@ export function SailingHUD({
                     </div>
 
                     <div>
-                      <div className="text-[11px] text-slate-400 mb-1">Mainsail Reefing [R]</div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                        <span>Mainsail Reefing [R]</span>
+                        <button
+                          type="button"
+                          data-testid="toggle-mainsail-btn"
+                          onClick={onToggleMainsail}
+                          className={`px-2 py-0.5 rounded border text-[11px] cursor-pointer ${
+                            sim.mainDeployed !== false
+                              ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                              : 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400 text-amber-200'
+                          }`}
+                        >
+                          {sim.mainDeployed !== false ? 'Drop Main' : 'Hoist Main'}
+                        </button>
+                      </div>
                       <div className="grid grid-cols-3 gap-1.5">
                         {([0, 1, 2] as ReefLevel[]).map((lvl) => (
                           <button
                             key={lvl}
                             type="button"
+                            disabled={sim.mainDeployed === false}
                             onClick={() => onSetReef(lvl)}
-                            className={`py-1.5 rounded text-xs font-medium border cursor-pointer ${
-                              sim.reefLevel === lvl
+                            className={`py-1.5 rounded text-xs font-medium border cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                              sim.reefLevel === lvl && sim.mainDeployed !== false
                                 ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
                             }`}
@@ -663,12 +719,115 @@ export function SailingHUD({
                     </div>
                   </div>
 
+                  {/* Auxiliary Outboard / Inboard Engine Simple Controls */}
+                  <div className="lg:col-span-3 min-w-0 bg-slate-900/70 border border-slate-800 rounded-lg p-2.5 space-y-2">
+                    {(() => {
+                      const eng = sim.engine;
+                      const isRunning = Boolean(eng?.running);
+                      const throttle = eng?.throttlePct ?? 0;
+                      const fuelL = Math.round(sim.electrical.fuelLiters ?? spec.fuelTankLiters);
+                      return (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-semibold text-slate-200 truncate">
+                                {spec.engine.type === 'outboard' ? 'Outboard' : 'Inboard'} · {spec.engine.maxPowerHp}HP
+                              </div>
+                              <div className="text-[10px] font-mono-tabular text-slate-400">
+                                {isRunning ? `${eng.rpm} RPM` : 'Stopped'} · {fuelL}L {spec.engine.fuelLabel}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="engine-power-btn"
+                              onClick={onToggleEngine}
+                              className={`px-2.5 py-1.5 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 ${
+                                isRunning
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400 text-white'
+                                  : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200'
+                              }`}
+                            >
+                              <Power className="w-3 h-3" aria-hidden="true" />
+                              {isRunning ? 'Stop [X]' : 'Start [X]'}
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-1">
+                            {(
+                              [
+                                { label: 'REV', val: -60 },
+                                { label: 'N', val: 0 },
+                                { label: '50%', val: 50 },
+                                { label: 'FULL', val: 100 },
+                              ] as const
+                            ).map((preset) => {
+                              const active =
+                                isRunning &&
+                                (preset.val === 0
+                                  ? Math.abs(throttle) < 4
+                                  : preset.val < 0
+                                    ? throttle <= -20
+                                    : Math.abs(throttle - preset.val) <= 12);
+                              return (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  data-testid={`engine-gear-${preset.label.toLowerCase().replace('%', '')}`}
+                                  onClick={() => onSetEngineThrottle(preset.val)}
+                                  className={`py-1 rounded text-[11px] font-mono-tabular font-semibold border cursor-pointer ${
+                                    active
+                                      ? preset.val < 0
+                                        ? 'bg-rose-500/25 border-rose-400 text-rose-200'
+                                        : preset.val === 0
+                                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                          : 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                                      : 'bg-slate-950/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] font-mono-tabular text-slate-400 mb-0.5">
+                              <span>Throttle</span>
+                              <span>
+                                {throttle === 0
+                                  ? 'Neutral'
+                                  : throttle > 0
+                                    ? `Ahead ${throttle}%`
+                                    : `Rev ${Math.abs(throttle)}%`}
+                              </span>
+                            </div>
+                            <input
+                              id="engine-throttle-slider"
+                              type="range"
+                              min={-100}
+                              max={100}
+                              step={5}
+                              value={throttle}
+                              onChange={(e) => onSetEngineThrottle(Number(e.target.value))}
+                              className="w-full maritime-slider"
+                            />
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+
                   {/* Mainsheet & Jibsheet Trim */}
-                  <div className="lg:col-span-5 space-y-3 min-w-0">
+                  <div className="lg:col-span-3 space-y-3 min-w-0">
                     <div>
                       <div className="flex items-center justify-between text-xs mb-1">
                         <label htmlFor="mainsheet-slider" className="text-slate-300 font-medium">
-                          Mainsheet Trim
+                          Mainsheet Trim{' '}
+                          {sim.mainDeployed === false ? (
+                            <span className="text-[10px] text-slate-400 font-normal">(Dropped)</span>
+                          ) : sim.isLuffing ? (
+                            <span className="text-[10px] text-amber-400 font-semibold">(Luffing)</span>
+                          ) : null}
                         </label>
                         <span className="font-mono-tabular text-slate-400">
                           {sim.mainsheetPct}% (Opt {optimalTrim}%)
@@ -679,6 +838,7 @@ export function SailingHUD({
                         type="range"
                         min={5}
                         max={100}
+                        disabled={sim.mainDeployed === false}
                         value={sim.mainsheetPct}
                         onChange={(e) => onSetMainsheet(Number(e.target.value))}
                         className="w-full maritime-slider"
@@ -767,55 +927,114 @@ export function SailingHUD({
               )}
 
               {activeTab === 'weather' && (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
                   {/* VHF Weatherfax */}
-                  <div className="md:col-span-5 bg-slate-900/80 border border-slate-800 rounded-lg p-3">
+                  <div className="md:col-span-3 bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 min-w-0">
                     <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="flex items-center gap-1.5 font-semibold text-emerald-300">
-                        <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="flex items-center gap-1.5 font-semibold text-emerald-300 truncate">
+                        <Radio className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         VHF Ch 16 Weatherfax
                       </span>
-                      <span className="font-mono-tabular text-slate-400">
+                      <span className="font-mono-tabular text-slate-400 shrink-0">
                         {sim.weather.barometerTrend}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-300 leading-relaxed">
+                    <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
                       {sim.electrical.vhfRadio
                         ? sim.weather.forecastText
                         : 'VHF Radio breaker is OFF. Switch on VHF in Cabin/Power to receive forecasts.'}
                     </p>
                   </div>
 
+                  {/* Manual Wind Override & Seas */}
+                  <div className="md:col-span-3 bg-slate-900/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-200">Wind Override</span>
+                      <button
+                        type="button"
+                        data-testid="wind-hold-toggle"
+                        onClick={() =>
+                          onSetManualWind({ manualWindHold: !sim.weather.manualWindHold })
+                        }
+                        className={`px-2 py-0.5 rounded border text-[10px] font-medium cursor-pointer ${
+                          sim.weather.manualWindHold
+                            ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {sim.weather.manualWindHold ? 'Locked' : 'Auto Forecast'}
+                      </button>
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] font-mono-tabular text-slate-400">
+                        <label htmlFor="manual-wind-speed">Wind Speed</label>
+                        <span>{Math.round(sim.weather.trueWindSpeedKts)} kt</span>
+                      </div>
+                      <input
+                        id="manual-wind-speed"
+                        data-testid="manual-wind-speed-slider"
+                        type="range"
+                        min={0}
+                        max={32}
+                        step={1}
+                        value={Math.round(sim.weather.trueWindSpeedKts)}
+                        onChange={(e) =>
+                          onSetManualWind({ trueWindSpeedKts: Number(e.target.value) })
+                        }
+                        className="w-full maritime-slider"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] font-mono-tabular text-slate-400">
+                        <label htmlFor="manual-wind-dir">Wind Dir</label>
+                        <span>{String(Math.round(sim.weather.trueWindDirDeg)).padStart(3, '0')}°</span>
+                      </div>
+                      <input
+                        id="manual-wind-dir"
+                        data-testid="manual-wind-dir-slider"
+                        type="range"
+                        min={0}
+                        max={355}
+                        step={5}
+                        value={Math.round(sim.weather.trueWindDirDeg)}
+                        onChange={(e) =>
+                          onSetManualWind({ trueWindDirDeg: Number(e.target.value) })
+                        }
+                        className="w-full maritime-slider"
+                      />
+                    </div>
+                  </div>
+
                   {/* Autopilot & Windvane */}
-                  <div className="md:col-span-3 space-y-2">
-                    <div className="text-[11px] text-slate-400">Self-Steering / Autopilot</div>
-                    <div className="grid grid-cols-3 gap-1.5">
+                  <div className="md:col-span-3 space-y-2 min-w-0">
+                    <div className="text-[11px] text-slate-400">Autopilot</div>
+                    <div className="grid grid-cols-3 gap-1">
                       {(['manual', 'windvane', 'compass'] as AutopilotMode[]).map((mode) => (
                         <button
                           key={mode}
                           type="button"
                           onClick={() => onSetAutopilot(mode)}
-                          className={`py-1.5 px-1 rounded text-[11px] font-medium border capitalize cursor-pointer ${
+                          className={`py-1.5 px-1 rounded text-[10px] font-medium border capitalize cursor-pointer truncate ${
                             sim.autopilotMode === mode
                               ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                               : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
                           }`}
                         >
-                          {mode === 'windvane' ? 'Windvane' : mode}
+                          {mode === 'windvane' ? 'Vane' : mode}
                         </button>
                       ))}
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[10px] text-slate-400">
                       {sim.autopilotMode === 'windvane'
-                        ? `Holding AWA ${Math.round(sim.autopilotTargetDeg)}° (0W draw)`
+                        ? `Holding AWA ${Math.round(sim.autopilotTargetDeg)}° (0W)`
                         : sim.autopilotMode === 'compass'
-                          ? `Holding HDG ${Math.round(sim.autopilotTargetDeg)}° (26W draw)`
+                          ? `Holding HDG ${Math.round(sim.autopilotTargetDeg)}° (26W)`
                           : 'Hand steering active'}
                     </div>
                   </div>
 
                   {/* Time Compression, Sleep Watch & Squall Trigger */}
-                  <div className="md:col-span-4 space-y-2">
+                  <div className="md:col-span-3 space-y-2">
                     <div className="flex items-center gap-1.5">
                       {([1, 10, 60] as const).map((spd) => (
                         <button
@@ -836,16 +1055,16 @@ export function SailingHUD({
                       <button
                         type="button"
                         onClick={() => onSleepWatch(4)}
-                        className="flex-1 py-1.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-100 cursor-pointer"
+                        className="flex-1 py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-100 cursor-pointer"
                       >
-                        Sleep 4h Watch
+                        Sleep 4h
                       </button>
                       <button
                         type="button"
                         onClick={onTriggerSquallDemo}
-                        className="py-1.5 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/60 text-xs font-medium text-amber-200 cursor-pointer"
+                        className="py-1.5 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/60 text-xs font-medium text-amber-200 cursor-pointer"
                       >
-                        Test Squall
+                        Squall
                       </button>
                     </div>
                   </div>
@@ -896,10 +1115,10 @@ export function SailingHUD({
                       <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2">
                         <div className="flex items-center gap-1 text-[11px] text-slate-400">
                           <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-                          <span>Solar / Load</span>
+                          <span>Charge / Load</span>
                         </div>
                         <div className="font-mono-tabular text-xs font-semibold text-slate-100 mt-0.5">
-                          +{Math.round(sim.electrical.solarWatts)}W / -{Math.round(sim.electrical.drawWatts)}W
+                          +{Math.round(sim.electrical.solarWatts + (sim.engine?.alternatorWatts ?? 0))}W / -{Math.round(sim.electrical.drawWatts)}W
                         </div>
                         <div className="font-mono-tabular text-[11px] text-slate-400">
                           {sim.electrical.voltage.toFixed(1)}V · {Math.round(sim.electrical.batteryAh)}Ah

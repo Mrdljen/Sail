@@ -1,4 +1,4 @@
-import { CROATIA_COAST_DATA } from './croatiaCoastData.js';
+import { ADRIATIC_NEIGHBOR_POLYGONS, CROATIA_COAST_DATA } from './croatiaCoastData.js';
 import {
   CROATIA_BATHYMETRY_INT16_B64,
   CROATIA_BATHYMETRY_META,
@@ -122,37 +122,42 @@ function polygonContainsPoint(rings, lon, lat) {
   return !rings.slice(1).some((hole) => ringContainsPoint(hole, lon, lat));
 }
 
-const INDEXED_POLYGONS = CROATIA_COAST_DATA.features.flatMap((feature) =>
-  feature.geometry.coordinates.map((rings) => {
-    let minLon = Infinity;
-    let maxLon = -Infinity;
-    let minLat = Infinity;
-    let maxLat = -Infinity;
-    const projectedRings = rings.map((ring) =>
-      ring.map(([lon, lat]) => {
-        if (lon < minLon) minLon = lon;
-        if (lon > maxLon) maxLon = lon;
-        if (lat < minLat) minLat = lat;
-        if (lat > maxLat) maxLat = lat;
-        return projectLonLat({ lon, lat });
-      }),
-    );
-    const minP = projectLonLat({ lon: minLon, lat: minLat });
-    const maxP = projectLonLat({ lon: maxLon, lat: maxLat });
-    return {
-      rings,
-      projectedRings,
-      minLon,
-      maxLon,
-      minLat,
-      maxLat,
-      minEast: minP.east,
-      maxEast: maxP.east,
-      minNorth: minP.north,
-      maxNorth: maxP.north,
-    };
-  }),
-);
+function buildIndexedPolygon(rings) {
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  const projectedRings = rings.map((ring) =>
+    ring.map(([lon, lat]) => {
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      return projectLonLat({ lon, lat });
+    }),
+  );
+  const minP = projectLonLat({ lon: minLon, lat: minLat });
+  const maxP = projectLonLat({ lon: maxLon, lat: maxLat });
+  return {
+    rings,
+    projectedRings,
+    minLon,
+    maxLon,
+    minLat,
+    maxLat,
+    minEast: minP.east,
+    maxEast: maxP.east,
+    minNorth: minP.north,
+    maxNorth: maxP.north,
+  };
+}
+
+const INDEXED_POLYGONS = [
+  ...CROATIA_COAST_DATA.features.flatMap((feature) =>
+    feature.geometry.coordinates.map(buildIndexedPolygon),
+  ),
+  ...(ADRIATIC_NEIGHBOR_POLYGONS ?? []).map(buildIndexedPolygon),
+];
 
 /** True for Croatian land and islands in the bundled coastline geometry. */
 export function croatiaContainsLand(lon, lat) {
@@ -378,7 +383,7 @@ export function croatiaCoastDistanceGeoM(lon, lat) {
 }
 
 /** Minimum distance in 3D scene meters from route `(xNm, zNm)` to the Croatian coastline. */
-export function croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm = 55) {
+export function croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm = 1852) {
   const geo = croatiaRoutePositionToGeo(frame, xNm, zNm);
   if (croatiaContainsLand(geo.lon, geo.lat)) return 0;
   const geoDistM = croatiaCoastDistanceGeoM(geo.lon, geo.lat);
@@ -387,38 +392,48 @@ export function croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm = 55) {
 
 /**
  * Finds a guaranteed open-water spawn `(xNm, zNm)` along the Croatian passage at least
- * `minSceneClearanceM` (default 75m, strictly >= 50m) from all shorelines & piers, and unobstructed ahead.
+ * `minSceneClearanceM` (default 180m at 1:1 scale, strictly >= 50m) from all shorelines & piers, and unobstructed ahead.
  */
-export function findClearCroatiaSpawn(frame, sceneMetersPerNm = 55, minSceneClearanceM = 75) {
-  const minForwardClearNm = Math.max(2.2, (minSceneClearanceM * 2.5) / sceneMetersPerNm);
-  const candidateOffsets = [0, 0.25, -0.25, 0.5, -0.5, 0.85, -0.85, 1.25, -1.25, 1.75, -1.75, 2.3, -2.3];
-  const candidateX = [0, 0.25, 0.5, 0.85, 1.2, 1.6, 2.0, 2.5];
+export function findClearCroatiaSpawn(frame, sceneMetersPerNm = 1852, minSceneClearanceM = 180) {
+  const minForwardClearNm = Math.max(2.5, Math.min(3.5, (minSceneClearanceM * 2.8) / sceneMetersPerNm));
+  const openOffsets = [0, 0.25, -0.25, 0.5, -0.5, 0.85, -0.85, 1.25, -1.25, 1.75, -1.75, 2.3, -2.3];
+  const openX = [0, 0.25, 0.5, 0.85, 1.2, 1.6, 2.0, 2.5];
+  const fineOffsets = [0, 0.03, -0.03, 0.07, -0.07, 0.14, -0.14, ...openOffsets.slice(1)];
+  const fineX = [0, 0.03, 0.07, 0.14, ...openX.slice(1)];
 
   let bestClear = null;
   for (const targetClearanceM of [minSceneClearanceM, 50, 0]) {
-    for (const xNm of candidateX) {
-      for (const zNm of candidateOffsets) {
-        if (croatiaPassageIsOnLand(frame, xNm, zNm)) continue;
-        const clearanceM = croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm);
-        if (clearanceM < targetClearanceM) continue;
-        let clearAhead = true;
-        for (let look = 0.25; look <= minForwardClearNm; look += 0.25) {
-          if (croatiaPassageIsOnLand(frame, xNm + look, zNm)) {
-            clearAhead = false;
-            break;
+    const lookCaps = targetClearanceM > 0 ? [minForwardClearNm] : [minForwardClearNm, 0.75, 0.35, 0.15, 0.04, 0];
+    const xs = targetClearanceM > 0 ? openX : fineX;
+    const zs = targetClearanceM > 0 ? openOffsets : fineOffsets;
+    for (const fwdClearNm of lookCaps) {
+      for (const xNm of xs) {
+        for (const zNm of zs) {
+          if (croatiaPassageIsOnLand(frame, xNm, zNm)) continue;
+          const clearanceM = croatiaSceneClearanceM(frame, xNm, zNm, sceneMetersPerNm);
+          if (clearanceM < targetClearanceM) continue;
+          let clearAhead = true;
+          if (fwdClearNm > 0) {
+            const stepNm = Math.min(0.25, fwdClearNm * 0.5);
+            for (let look = stepNm; look <= fwdClearNm; look += stepNm) {
+              if (croatiaPassageIsOnLand(frame, xNm + look, zNm)) {
+                clearAhead = false;
+                break;
+              }
+            }
           }
-        }
-        if (clearAhead) {
-          if (targetClearanceM >= 50) {
-            return { xNm, zNm, clearanceM };
-          }
-          if (!bestClear || clearanceM > bestClear.clearanceM) {
-            bestClear = { xNm, zNm, clearanceM };
+          if (clearAhead) {
+            if (targetClearanceM >= 50) {
+              return { xNm, zNm, clearanceM };
+            }
+            if (!bestClear || clearanceM > bestClear.clearanceM) {
+              bestClear = { xNm, zNm, clearanceM };
+            }
           }
         }
       }
+      if (bestClear) return bestClear;
     }
-    if (bestClear) return bestClear;
   }
 
   return {
@@ -449,4 +464,4 @@ export function getCroatiaCoastBounds() {
   return { minLon, minLat, maxLon, maxLat };
 }
 
-export { CROATIA_COAST_DATA };
+export { ADRIATIC_NEIGHBOR_POLYGONS, CROATIA_COAST_DATA };
