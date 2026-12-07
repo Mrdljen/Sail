@@ -1,0 +1,9 @@
+# Harbour Docking Build Rules (Local Agent Guardrails)
+
+1. Read ONLY specific line ranges around target seams; never read full files over 300 lines.
+2. Modify ONLY files inside `src/harbour/`, `docs/harbour/`, `scripts/`, `.clinerules`, and explicitly approved seam lines (S1-S7).
+3. Use semicolons (`;`) instead of `&&` when chaining Windows PowerShell commands.
+4. Execute ONE phase or card per session; verify `npm run lint` and single-file tests before marking a step done.
+5. Never run destructive git commands (`reset`, `clean`, `push`, `checkout --`).
+6. If the exact same command or tool error fails twice, STOP immediately and write `BLOCKED: <reason>`.
+7. Keep chat replies to 2 sentences maximum; write code and docs directly.
