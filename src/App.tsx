@@ -47,6 +47,24 @@ import type {
   SimulationState,
   WorldHub,
 } from './types/sailing';
+import { isHarbourEnabled } from './harbour/flag';
+import { ensureHarbourOnState } from './harbour/physicsBridge';
+import {
+  applyHarbourHudAction,
+  applyNearPortScenario,
+  syncHarbourAudioCues,
+} from './harbour/hudBridge';
+import {
+  acceptHarbourPassengerContract,
+  buyHarbourOfficeItem,
+  castOffFromHarbourOffice,
+  closeHarbourOffice,
+  restAshoreUntilMorning,
+  returnToBoatAndWeighAnchor,
+  setHarbourOfficeTab,
+  topUpFromHarbourOffice,
+} from './harbour/harbourOffice';
+import { HarbourOfficeModal } from './harbour/HarbourOfficeModal';
 
 const STORAGE_KEY = 'meridian_passage_save_v2';
 const LEGACY_STORAGE_KEY = 'meridian_passage_save_v1';
@@ -164,6 +182,8 @@ function loadInitialState(): SimulationState {
         isLuffing: solved.isLuffing,
       };
     }
+    state = ensureHarbourOnState(state, isHarbourEnabled(window.location.search));
+    state = applyNearPortScenario(state, params.get('nearPort'));
   }
   return state;
 }
@@ -537,6 +557,7 @@ export default function App() {
           ? Math.max(0.25, 1 - distEdgeNm / 5)
           : Math.max(0, 1 - distEdgeNm / 2.5);
         audio.setCoastalProximity(nearShore01, next.weather.timeOfDayHours, paused);
+        syncHarbourAudioCues(next, audio, paused);
 
         const now = performance.now();
         if (now - lastHudSyncRef.current >= 100) {
@@ -661,7 +682,7 @@ export default function App() {
         },
       };
       physAccumRef.current = 0;
-      commitSim(merged);
+      commitSim(ensureHarbourOnState(merged, isHarbourEnabled()));
       setScreenState('playing');
     },
     [commitSim],
@@ -839,6 +860,9 @@ export default function App() {
             });
           }}
           onCompletePassage={handleCompletePassage}
+          onHarbourAction={(action) => {
+            commitSim(applyHarbourHudAction(simRef.current, action, audioRef.current));
+          }}
         />
       )}
 
@@ -851,11 +875,16 @@ export default function App() {
           const fromH = HANDCRAFTED_HUBS.find((h) => h.id === sim.passage.fromHubId);
           const toH = HANDCRAFTED_HUBS.find((h) => h.id === sim.passage.toHubId);
           const fresh = createInitialSimulationState(sim.boatId, fromH, toH);
-          commitSim({
-            ...fresh,
-            simRealism: sim.simRealism,
-            inventory: sim.inventory,
-          });
+          commitSim(
+            ensureHarbourOnState(
+              {
+                ...fresh,
+                simRealism: sim.simRealism,
+                inventory: sim.inventory,
+              },
+              isHarbourEnabled(),
+            ),
+          );
           setScreenState('playing');
         }}
         onReturnTitle={() => setScreenState('title')}
@@ -919,6 +948,36 @@ export default function App() {
         onResetVesselCfg={() => {
           audioRef.current?.playSwitchClick();
           commitSim(resetVesselCfg(simRef.current));
+        }}
+      />
+
+      <HarbourOfficeModal
+        sim={sim}
+        onClose={() => commitSim(closeHarbourOffice(simRef.current))}
+        onSelectTab={(tab) => commitSim(setHarbourOfficeTab(simRef.current, tab))}
+        onBuyItem={(itemId) => {
+          audioRef.current?.playSwitchClick();
+          commitSim(buyHarbourOfficeItem(simRef.current, itemId));
+        }}
+        onTopUpLocker={() => {
+          audioRef.current?.playSwitchClick();
+          commitSim(topUpFromHarbourOffice(simRef.current));
+        }}
+        onAcceptContract={(contract) => {
+          audioRef.current?.playSwitchClick();
+          commitSim(acceptHarbourPassengerContract(simRef.current, contract));
+        }}
+        onRestAshore={() => {
+          audioRef.current?.playSwitchClick();
+          commitSim(restAshoreUntilMorning(simRef.current));
+        }}
+        onCastOff={() => {
+          audioRef.current?.playWinchRatchet();
+          commitSim(castOffFromHarbourOffice(simRef.current));
+        }}
+        onReturnAndWeighAnchor={() => {
+          audioRef.current?.playAnchorDrop();
+          commitSim(returnToBoatAndWeighAnchor(simRef.current));
         }}
       />
     </div>

@@ -217,7 +217,23 @@ export function croatiaDepthAtPassage(frame, xNm, zNm) {
 }
 
 /** Keep safe open water on land contact, allowing tangential wall-slide / seaward escape without tunneling. */
-export function resolveCroatiaPassageStep(frame, previous, candidate) {
+export function resolveCroatiaPassageStep(frame, previous, candidate, options) {
+  const exemptZones = options?.berthExemptZones;
+  if (Array.isArray(exemptZones) && exemptZones.length > 0) {
+    for (let i = 0; i < exemptZones.length; i += 1) {
+      const z = exemptZones[i];
+      if (Math.hypot(candidate.xNm - z.xNm, candidate.zNm - z.zNm) <= z.radiusNm) {
+        const rawDepth = croatiaDepthAtPassage(frame, candidate.xNm, candidate.zNm);
+        return {
+          xNm: candidate.xNm,
+          zNm: candidate.zNm,
+          depthM: Math.max(3.5, rawDepth),
+          hitLand: false,
+        };
+      }
+    }
+  }
+
   const distanceNm = Math.hypot(candidate.xNm - previous.xNm, candidate.zNm - previous.zNm);
   const sampleCount = Math.max(1, Math.ceil(distanceNm / CROATIA_COLLISION_SAMPLE_SPACING_NM));
   let hitLand = false;

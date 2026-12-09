@@ -33,6 +33,8 @@ import { getOptimalSheetPct, getRealismProfile } from '../sim/physics';
 import { formatRelativeWindAngle, toMarineInstrumentData } from '../sim/instrumentData';
 import { SailingInstrumentPanel } from './SailingInstrumentPanel';
 import { SailingLessonCard } from './SailingLessonCard';
+import { HarbourApproachBar } from '../harbour/HarbourApproachBar';
+import type { HarbourHudAction } from '../harbour/hudBridge';
 
 export type DockTab = 'helm' | 'weather' | 'cabin' | 'anchor';
 
@@ -82,6 +84,7 @@ interface SailingHUDProps {
   onToggleAnchor: () => void;
   onSetRodeLength: (meters: number) => void;
   onCompletePassage: () => void;
+  onHarbourAction?: (action: HarbourHudAction) => void;
 }
 
 export function SailingHUD({
@@ -126,6 +129,7 @@ export function SailingHUD({
   onToggleAnchor,
   onSetRodeLength,
   onCompletePassage,
+  onHarbourAction,
 }: SailingHUDProps) {
   const [activeTab, setActiveTab] = useState<DockTab>('helm');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -575,6 +579,27 @@ export function SailingHUD({
                 Reef {sim.reefLevel}
               </button>
             </div>
+          </div>
+        )}
+
+        {sim.harbour?.enabled && onHarbourAction && (
+          <div
+            className={
+              instrumentsCollapsed
+                ? 'w-full flex justify-center'
+                : 'w-full flex justify-center lg:pr-[370px]'
+            }
+          >
+            <HarbourApproachBar
+              harbour={sim.harbour}
+              onHailVhf={() => onHarbourAction({ type: 'hail-vhf' })}
+              onMakeFastAll={() => onHarbourAction({ type: 'make-fast-all' })}
+              onToggleSingleLine={(lineId) => onHarbourAction({ type: 'toggle-line', lineId })}
+              onCastOff={() => onHarbourAction({ type: 'cast-off' })}
+              onToggle3DReticle={() => onHarbourAction({ type: 'toggle-reticle' })}
+              onToggleMinimize={() => onHarbourAction({ type: 'toggle-minimize' })}
+              onOpenHarbourOffice={(viaDinghy) => onHarbourAction({ type: 'open-office', viaDinghy })}
+            />
           </div>
         )}
 
@@ -1262,6 +1287,19 @@ export function SailingHUD({
                     >
                       Dockside Chandlery
                     </button>
+                    {sim.harbour?.enabled &&
+                      sim.anchor.deployed &&
+                      !sim.anchor.dragging &&
+                      sim.harbour.dinghy.eligible &&
+                      onHarbourAction && (
+                        <button
+                          type="button"
+                          onClick={() => onHarbourAction({ type: 'open-office', viaDinghy: true })}
+                          className="w-full py-2 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold cursor-pointer"
+                        >
+                          Go Ashore (Dinghy · {sim.harbour.dinghy.distanceToLandingM}m)
+                        </button>
+                      )}
                     {sim.passage.arrivedAtCove && sim.anchor.deployed && (
                       <button
                         type="button"

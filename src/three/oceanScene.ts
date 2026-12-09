@@ -25,6 +25,7 @@ import { createIalaBuoy } from './coastalAssets';
 import { buildDalmatiaHarborsAndWalls } from './dalmatiaLandmarks';
 import { createSibenikHarborDetails } from './sibenikHarborDetails';
 import { createAdriaticTrafficSystem, type AdriaticTrafficSystem } from './boatTraffic';
+import { HarbourVisualsController } from '../harbour/harbourVisuals';
 import { isWebGL2UltraWaterSupported, UltraWaterOcean } from './ultraWater';
 import { HANDCRAFTED_HUBS } from '../sim/worldHubs';
 import { archetypeForHub, createIslandGroup, portRegionForHub } from '../world/IslandWorld';
@@ -897,6 +898,7 @@ export class SailingSceneController {
   private departureHubId: string;
   private destinationHubId: string;
   private traffic: AdriaticTrafficSystem;
+  private harbourVisuals: HarbourVisualsController;
   private cabinStation: CabinStation = 'companionway';
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -1495,6 +1497,7 @@ export class SailingSceneController {
     scene.add(this.departureIsland.group, this.destinationIsland.group);
     this.traffic = createAdriaticTrafficSystem(this.isSoftwareGl, this.textures);
     scene.add(this.traffic.group);
+    this.harbourVisuals = new HarbourVisualsController(scene);
     this.updateCroatiaCoast(initialState, departureHub, destinationHub);
 
     // Pooled Stern Wake Foam InstancedMesh (42 particles)
@@ -2583,6 +2586,13 @@ export class SailingSceneController {
         state.weather.trueWindDirDeg,
         this.croatiaRouteFrame,
       );
+      this.harbourVisuals.update({
+        state,
+        elapsedSec: this.elapsedSec,
+        worldOffsetX,
+        worldOffsetZ,
+        windSeaState: this.windSeaState,
+      });
       this.updateParticles(state, dt);
       this.updateCamera(camDt, state);
 
@@ -2664,6 +2674,7 @@ export class SailingSceneController {
     this.departureIsland.dispose();
     this.destinationIsland.dispose();
     this.traffic.dispose();
+    this.harbourVisuals.dispose();
     this.textures.dispose();
     this.disposables.forEach((d) => d.dispose());
     this.renderer.dispose();

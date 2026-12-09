@@ -39,6 +39,11 @@ import {
   islandApproachOffsetM,
   sampleIslandDepthM,
 } from '../world/navigationTerrain';
+import {
+  applyHarbourStepIfEnabled,
+  getHarbourRouteExemptZones,
+  updateHarbourWhileAnchored,
+} from '../harbour/physicsBridge';
 import type {
   BoatId,
   CharterContract,
@@ -899,7 +904,7 @@ function stepFixedSubstep(
       (electrical.fuelLiters ?? spec.fuelTankLiters) - anchoredEngine.fuelConsumedL,
     );
 
-    return {
+    const anchoredResult: SimulationState = {
       ...prev,
       realismPreset: profile.preset,
       headingDeg: anchored.headingDeg,
@@ -935,6 +940,7 @@ function stepFixedSubstep(
           ? 'Anchor dragging! Pay out more rode or reef sails.'
           : prev.alertMessage,
     };
+    return prev.harbour?.enabled ? updateHarbourWhileAnchored(anchoredResult) : anchoredResult;
   }
 
   // 1. Rudder & Autopilot Steering
@@ -1024,8 +1030,8 @@ function stepFixedSubstep(
 
   let nextSurgeVelMs = coupledMotion.nextSurgeVelMs;
   let nextSwayVelMs = coupledMotion.nextSwayVelMs;
-  const nextYawRateDegS = coupledMotion.nextYawRateDegS;
-  const headingDeg = coupledMotion.headingDeg;
+  let nextYawRateDegS = coupledMotion.nextYawRateDegS;
+  let headingDeg = coupledMotion.headingDeg;
   const nextRollVelDegS = sailStep.nextRollVelDegS;
   const nextHeelDeg = sailStep.nextHeelDeg;
   const leewayDeg = coupledMotion.leewayDeg;
@@ -1072,6 +1078,9 @@ function stepFixedSubstep(
       routeFrame,
       { xNm: prev.passage.xNm, zNm: prev.passage.zNm },
       { xNm: candX, zNm: candZ },
+      prev.harbour?.enabled
+        ? { berthExemptZones: getHarbourRouteExemptZones(prev) }
+        : undefined,
     );
     nextX = routeStep.xNm;
     nextZ = routeStep.zNm;
@@ -1099,7 +1108,7 @@ function stepFixedSubstep(
     // Keep boats off dry Trade-Wind island meshes (< 1.3m) while allowing steering back toward deep water
     const minGroundedSurge =
       engineStep.engine.running && engineStep.engine.throttlePct <= -4 ? -0.45 : 0;
-    if (nextDepthM < 1.3 && nextDepthM < depthM) {
+    if (nextDepthM < 1.3 && nextDepthM < depthM && !(prev.harbour?.enabled && prev.harbour?.vhfCleared)) {
       nextX = prev.passage.xNm;
       nextZ = prev.passage.zNm;
       nextDepthM = depthM;
@@ -1109,6 +1118,30 @@ function stepFixedSubstep(
       sogKts = boatSpeedKts;
       distNmStep = 0;
     }
+  }
+
+  const harbourStep = prev.harbour?.enabled
+    ? applyHarbourStepIfEnabled({
+        prev,
+        nextXNm: nextX,
+        nextZNm: nextZ,
+        headingDeg,
+        surgeVelMs: nextSurgeVelMs,
+        swayVelMs: nextSwayVelMs,
+        yawRateDegS: nextYawRateDegS,
+        dt,
+      })
+    : null;
+  if (harbourStep) {
+    nextX = harbourStep.nextXNm;
+    nextZ = harbourStep.nextZNm;
+    headingDeg = harbourStep.headingDeg;
+    nextSurgeVelMs = harbourStep.surgeVelMs;
+    nextSwayVelMs = harbourStep.swayVelMs;
+    nextYawRateDegS = harbourStep.yawRateDegS;
+    boatSpeedKts = harbourStep.boatSpeedKts;
+    sogKts = harbourStep.sogKts;
+    cogDeg = harbourStep.cogDeg;
   }
 
   // 6. Wear & Maintenance Degradation + Equipment Chaining
@@ -1304,7 +1337,8 @@ function stepFixedSubstep(
       upkeepChargedDays,
     },
     distress,
-    alertMessage,
+    ...(harbourStep ? { harbour: harbourStep.harbour } : {}),
+    alertMessage: harbourStep?.alertMessage ?? alertMessage,
     lastLogEntry: forces.accidentalGybeSlam
       ? 'Accidental gybe slammed boom across cockpit.'
       : prev.lastLogEntry,

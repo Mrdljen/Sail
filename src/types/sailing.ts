@@ -380,6 +380,7 @@ export interface SimulationState {
   weather: WeatherState;
   passage: PassageState;
   distress: DistressRecoveryState | null;
+  harbour?: import('../harbour/types').HarbourRuntimeState;
   alertMessage: string | null;
   lastLogEntry: string;
 }

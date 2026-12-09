@@ -1,3 +1,10 @@
+import {
+  computeLineCreakCooldownSec,
+  playFenderThumpSound,
+  playLineCreakSound,
+  playVhfChimeSound,
+} from '../harbour/harbourAudio';
+
 export class SailingAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -17,6 +24,8 @@ export class SailingAudioEngine {
   private started = false;
   private lastWinchSoundTime = Number.NEGATIVE_INFINITY;
   private lastCoastalCueTime = Number.NEGATIVE_INFINITY;
+  private lastHarbourCreakTime = Number.NEGATIVE_INFINITY;
+  private lastFenderBumpTime = Number.NEGATIVE_INFINITY;
 
   public isMuted(): boolean {
     return this.muted;
@@ -271,18 +280,7 @@ export class SailingAudioEngine {
   public playVhfChime(): void {
     this.ensureStarted();
     if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1046.5, now);
-    osc.frequency.setValueAtTime(1318.5, now + 0.08);
-    gain.gain.setValueAtTime(0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.3);
+    playVhfChimeSound(this.ctx, this.masterGain);
   }
 
   public playAnchorDrop(): void {
@@ -343,6 +341,23 @@ export class SailingAudioEngine {
       osc.start(now + 0.08);
       osc.stop(now + 0.78);
     }
+  }
+
+
+  public playLineStrain(tensionRatio: number): void {
+    if (!this.ctx || !this.masterGain || this.muted || tensionRatio < 0.62) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastHarbourCreakTime < computeLineCreakCooldownSec(tensionRatio)) return;
+    this.lastHarbourCreakTime = now;
+    playLineCreakSound(this.ctx, this.masterGain, tensionRatio);
+  }
+
+  public playFenderThump(impactMs: number): void {
+    if (!this.ctx || !this.masterGain || this.muted || impactMs <= 0.4) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastFenderBumpTime < 0.75) return;
+    this.lastFenderBumpTime = now;
+    playFenderThumpSound(this.ctx, this.masterGain, impactMs);
   }
 
   public dispose(): void {
